@@ -1,6 +1,6 @@
 # Design: Domain Generalization Module (Mic + Species) for Acoustic Growth-Stage Classifier
 
-Status: approved by user 2026-09-09
+Status: approved by user 2026-09-09; §3/§4 revised 2026-09-09 after LR follow-up on embedding backbone choice
 Context: research paper (not thesis) on acoustic-only cricket growth-stage classification. See [docs/literature_review.md](../../literature_review.md).
 
 ## Problem
@@ -40,19 +40,52 @@ At training time only, extend the existing augmentation pipeline with:
 
 This directly extends `augmentation.py`; no new module needed. New augmentation functions must compose with existing ones (audio augmentation module already integrates into the analysis pipeline per prior commits).
 
-### 3. Species generalization: frozen pretrained embedding backbone
+### 3. Species generalization: Perch 2.0 backbone + self-supervised continual pretraining (revised 2026-09-09)
 
-Replace hand-crafted MFCC/spectral features with a **frozen pretrained bioacoustic/audio embedding model** as the feature extractor:
-- Candidate models to evaluate during implementation: Perch, BirdNET embedding layer, YAMNet, OpenL3. Selection criterion: coverage of invertebrate/insect-range frequencies and embedding dimensionality suitable for a lightweight downstream head. This selection is an implementation-time decision, not fixed here.
-- The embedding model is frozen (no fine-tuning of its weights) — only a small classifier head (logistic regression or small MLP) is trained on the farm's single-species labeled data.
-- This reuses the existing "lightweight head over precomputed features" shape of `SongTypeClassifier`, changing only the input feature space (embedding vector instead of the current 53-dim hand-crafted vector).
+Revision rationale (see chat / LR follow-up): a literature check on domain-specific vs. general-purpose embeddings showed the gap is not marginal — bioacoustic-pretrained models consistently beat general-purpose audio models (YAMNet, VGGish, AudioMAE) on transfer tasks, and PULSE (a self-supervised Orthoptera specialist) beat a general-purpose Perch baseline by macro F1 0.21 vs 0.07 — nearly 3x. Continued in-domain pretraining on top of an already-bioacoustic model gives only marginal further gains, so the leverage is in going from generic-audio → bioacoustic-specific → insect-specific, not in pretraining indefinitely.
+
+Two-stage backbone, replacing the single frozen off-the-shelf embedding in the original design:
+
+1. **Stage A — general bioacoustic backbone**: start from **Perch 2.0** (supervised bioacoustic foundation model, pretrained on 14,597 species including insects), frozen. This replaces YAMNet/OpenL3/generic-audio candidates entirely — the LR check found no case where a generic-audio model beat a bioacoustic one.
+2. **Stage B — insect-specialist continual pretraining**: self-supervised continual pretraining of the Perch 2.0 encoder (PULSE-style) on unlabeled Orthoptera/insect audio — the public corpora **InsectSet459 + InsectSound1000** (see [docs/references.bib](../../references.bib)), plus any unlabeled field recordings the farm accumulates. Produces a specialized encoder, still frozen at classifier-training time.
+3. **Classifier head**: a small head (logistic regression or small MLP) trained on the farm's single-species labeled growth-stage data, on top of the Stage B encoder's output. Same "lightweight head over precomputed features" shape as the existing `SongTypeClassifier`.
+
+Stage A+B pretraining happens once, offline, independent of the (still-pending) farm labeled dataset — it can start as soon as InsectSet459/InsectSound1000 are downloaded, without waiting on the farm visit.
 
 ### 4. Evaluation: representation-transfer proxy (no other-species stage labels available)
 
 Since no other-species growth-stage labels exist or will be collected, cross-species generalization cannot be measured directly on the target task. Instead:
-- Run the same frozen embedding model over a public multi-species corpus (InsectSet459 — see [docs/references.bib](../../references.bib)).
+- Run the same frozen (Stage B) embedding model over a held-out split of the public multi-species corpus (InsectSet459).
 - Compute cluster separability (e.g. silhouette score) between species in embedding space.
-- Report this as indirect evidence that the embedding space encodes acoustically meaningful structure beyond the farm's single species, supporting (not proving) cross-species transfer — this framing must be stated explicitly as a limitation in the paper, not overstated as validated generalization.
+- Report this **relative to the Stage A-only (Perch 2.0 without continual pretraining) baseline** — i.e. show the Stage B specialization actually improves insect-domain separability, not just report an absolute number. This makes the PULSE-style continual pretraining step falsifiable/justified in the paper rather than assumed.
+- Frame explicitly as indirect evidence that the embedding space encodes acoustically meaningful structure beyond the farm's single species, supporting (not proving) cross-species transfer — state this as a limitation, not validated generalization.
+
+### 5. Model flow
+
+```mermaid
+flowchart TD
+    subgraph Offline pretraining -- runs once, independent of farm data
+        A[InsectSet459 + InsectSound1000\nunlabeled multi-species audio] --> B[Perch 2.0\nfrozen bioacoustic backbone]
+        B --> C[Self-supervised continual\npretraining, PULSE-style]
+        C --> D[Specialized insect encoder\nfrozen after this point]
+    end
+
+    subgraph Training -- farm's single-species labeled data
+        E[Raw WAV\nESP32 to server/PC] --> F[normalize_clip\nloudness norm + high-pass]
+        F --> G[Mic-simulation augmentation\ngain jitter / EQ / noise floor]
+        G --> D
+        D --> H[Embedding vector]
+        H --> I[Classifier head\nlogistic regression / small MLP]
+        I --> J[Growth-stage prediction]
+    end
+
+    subgraph Evaluation -- proxy for cross-species generalization
+        D --> K[Embed held-out InsectSet459 species]
+        K --> L[Silhouette score:\nStage B encoder vs Stage A-only baseline]
+    end
+```
+
+Inference-time path (no augmentation): `Raw WAV → normalize_clip → D (specialized encoder) → classifier head → prediction`.
 
 ### 5. Testing
 
@@ -65,10 +98,11 @@ Since no other-species growth-stage labels exist or will be collected, cross-spe
 
 - Growth-stage label collection / taxonomy confirmation (tracked separately, blocked on farm visit).
 - On-device (ESP32) inference — confirmed unnecessary since firmware ships raw audio to server/PC.
-- Fine-tuning the pretrained embedding backbone itself (kept frozen to avoid overfitting to the single available species/deployment).
+- Fine-tuning the Stage B encoder on the farm's own (single-species) labeled data — it stays frozen at classifier-head-training time, to avoid overfitting the backbone itself to one species/deployment. (Stage B *continual pretraining* on public unlabeled multi-species corpora is in scope — see §3; this is a different step from fine-tuning on the farm's labeled set.)
 - Knowledge distillation to an edge-deployable model (noted as future work only, per prior discussion — not needed since inference runs server-side).
 
 ## Open questions for implementation time
 
-- Final choice of pretrained embedding model (Perch vs BirdNET vs YAMNet vs OpenL3) — needs a quick empirical comparison on a small sample of the farm's own recordings once available.
-- Whether `features.py`'s existing hand-crafted features should be kept as an optional fallback/ensemble input alongside the embedding, or fully replaced.
+- Exact self-supervised objective/recipe for Stage B continual pretraining (e.g. contrastive vs masked-modeling) — follow PULSE's published method as the starting point, adjust based on compute budget.
+- Whether `features.py`'s existing hand-crafted features should be kept as an optional fallback/ensemble input alongside the Stage B embedding, or fully replaced.
+- Whether to include the farm's own unlabeled field recordings in Stage B continual pretraining once collected (likely yes, but not required to start Stage B).
