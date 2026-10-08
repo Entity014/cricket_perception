@@ -25,7 +25,7 @@ Usage (file mode)::
 
     monitor = RealTimeMonitor.from_file(
         wav_path="farm_recording.wav",
-        classifier_path="results/song_classifier.pkl",
+        classifier_path="runs/song_classifier.pkl",
         rms_baseline=0.014,
         aci_baseline=535.0,
     )
@@ -36,7 +36,7 @@ Usage (file mode)::
 Usage (microphone mode)::
 
     monitor = RealTimeMonitor.from_mic(
-        classifier_path="results/song_classifier.pkl",
+        classifier_path="runs/song_classifier.pkl",
         rms_baseline=0.014,
         aci_baseline=535.0,
     )
@@ -229,7 +229,7 @@ class ResultLogger:
 
     Usage::
 
-        with ResultLogger("results/farm_2026-05-29.csv") as log:
+        with ResultLogger("runs/farm_2026-05-29.csv") as log:
             for result in monitor.stream_file("farm.wav"):
                 log.write(result)
 

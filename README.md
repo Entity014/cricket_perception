@@ -97,10 +97,17 @@ cricket_perception/
 │   ├── 06_baseline_calibration_protocol.ipynb # ตั้งค่าและ Calibrate บ่อ
 │   └── 07_realtime_classifier.ipynb  # เทรนโมเดลและรัน Real-time demo
 ├── scripts/
-│   ├── download_dataset.sh         # ดาวน์โหลด InsectSet32 จาก Zenodo
-│   └── realtime_monitor.py         # สคริปต์สตรีมเสียงจริงจากไมค์
+│   └── download_dataset.sh         # ดาวน์โหลด InsectSet32 จาก Zenodo
+├── configs/                        # 1 YAML ต่อ 1 การทดลอง
+├── runs/                           # ผลการรัน (gitignored) — runs/legacy_unsupervised/ = ผลจาก notebooks เดิม
 ├── tests/
-│   └── test_features.py            # Unit tests (21/21 passed)
+├── paper/                          # ต้นฉบับ LaTeX (EUSIPCO 2027); figures/ tables/ สร้างจากสคริปต์เท่านั้น
+├── docs/
+│   ├── experiments.md              # log การทดลอง + ตาราง claim → หลักฐาน
+│   ├── literature_review.md, references.bib, papers/
+│   └── superpowers/specs, plans
+├── hardware/firmware/              # อุปกรณ์อัดเสียง (ไม่อยู่ในขอบเขต paper)
+├── CLAUDE.md                       # กฎของโปรเจกต์
 ├── requirements.txt
 └── pyproject.toml
 ```

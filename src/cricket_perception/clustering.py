@@ -17,7 +17,7 @@ Usage:
     labels, embeddings_2d = pipe.fit(feature_matrix)
 
     pipe.plot(embeddings_2d, labels, title="Cricket soundscape clusters")
-    pipe.save("results/cluster_model.pkl")
+    pipe.save("runs/cluster_model.pkl")
 """
 
 from __future__ import annotations
@@ -246,7 +246,7 @@ class ClusterPipeline:
         pipe = ClusterPipeline(umap_n_neighbors=20, hdbscan_min_cluster_size=15)
         labels, emb = pipe.fit(feature_matrix)
         pipe.plot(emb, labels, title="Farm A — May 2026")
-        pipe.save("results/cluster_model.pkl")
+        pipe.save("runs/cluster_model.pkl")
     """
 
     # UMAP params
