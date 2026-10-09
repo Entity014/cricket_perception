@@ -13,7 +13,7 @@
 | 4–5 Objective, question / hypothesis | [objectives.md](objectives.md) |
 | 6–8 Requirements, candidates, method selection | [superpowers/specs/](superpowers/specs/) |
 | 9 Methodology (frozen before running) | [experiments.md](experiments.md) entry: hypothesis + metric / gate, `configs/<name>.yaml` |
-| 10 Implementation | `src/cricket_perception/`, `tests/` |
+| 10 Implementation | [system_tasks.md](system_tasks.md), `src/cricket_perception/`, `tests/` |
 | 11 Execution | `scripts/run_experiment.py` → `runs/<id>/` |
 | 12–13 Evaluation, analysis | `scripts/make_figures.py` → `paper/figures/`, `paper/tables/` |
 | Traceability (question → claim) | claim → evidence table in [experiments.md](experiments.md) |
