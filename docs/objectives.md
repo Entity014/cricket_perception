@@ -21,12 +21,14 @@ recording conditions (pond, microphone, temperature).
 Evaluation unit for every RQ: **pond-grouped** cross-validation — no pond appears in both train and test.
 
 ### RQ1 — Feasibility
+
 Can growth stage be classified from pond soundscape audio alone, when tested on unseen ponds?
 
 - **H1:** stage classification performs above chance (4 classes → chance macro-F1 ≈ 0.25), with the confidence interval excluding chance.
 - **Falsified if:** pond-grouped performance is indistinguishable from chance, or performance collapses when moving from recording-level to pond-grouped splits (evidence the model learned the pond, not the stage).
 
 ### RQ2 — Which stages are separable
+
 Which stages are distinguishable from each other, and which are confused?
 
 - **H2a:** stages without functional stridulatory organs are confused with each other but separable from singing stages. The file (tooth row) appears only after the imaginal moult (Thakare 1969), so nymphs cannot stridulate.
@@ -34,12 +36,14 @@ Which stages are distinguishable from each other, and which are confused?
 - **Dependency:** which farm stages map to "pre-imaginal" vs "adult" is unknown until the farm confirms stage definitions. H2a/H2b are restated against the confirmed stage names before data analysis.
 
 ### RQ3 — Representation
+
 Which representation best supports stage classification?
 
 - **H3:** a Perch 2.0 embedding with a lightweight classifier head outperforms the handcrafted 53-dim MFCC/spectral baseline under the same pond-grouped protocol.
-- **Optional extension:** an insect-adapted encoder (continual pretraining on InsectSet459) is included only if time allows; it is not required for the paper's main claim.
+- Insect-specific continual pretraining is **not** included: with local labels, PULSE improves on a Perch 2.0 linear probe by only 0.009 macro F1 (see [literature_review.md](literature_review.md) §3).
 
 ### RQ4 — Temperature
+
 How much does temperature affect the acoustic features used for staging, and does compensating for it improve classification?
 
 - **H4a:** within-pond temperature variation shifts both temporal and spectral features linearly over the farm's operating range. Prior evidence: in *P. guttiventris*, syllable rate rises ≈2.0 %/°C and carrier frequency ≈1.0 %/°C, linear over 24–33 °C (E1 in [experiments.md](experiments.md)).
@@ -57,7 +61,7 @@ How much does temperature affect the acoustic features used for staging, and doe
 ## Traceability
 
 | RQ | Objective | Experiments | Primary evidence |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | RQ1 | O1, O4 | pond-grouped stage classification | macro-F1 with CI vs chance; grouped vs ungrouped gap |
 | RQ2 | O1 | same runs as RQ1 | per-stage confusion matrix |
 | RQ3 | O3 | MFCC vs Perch 2.0 under identical splits | paired comparison across folds |
