@@ -18,7 +18,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from scipy.stats import norm
+from scipy.stats import norm, t as t_dist
 
 ALPHAS = np.array([0.01, 0.1, 1.0, 10.0, 100.0])
 N_PERM_A, N_PERM_C3, N_BOOT = 999, 199, 2000
@@ -264,6 +264,65 @@ def g1a(rng, s, feats):
     return out
 
 
+def g1a_repair(rng, s, feats):
+    """S0b R-A: M0 with recorder × device cell fixed effects; block permutation (cell × month) within cell."""
+    per = []
+    for sp, idx in s.groupby("species").indices.items():
+        sub = s.iloc[idx].copy()
+        F = np.column_stack([feats["F1"][idx], feats["F4"][idx]])
+        cc = np.isfinite(F).all(axis=1)
+        sub, F = sub[cc], F[cc]
+        sub["cell"] = sub.rec + "|" + sub.dvc
+        order = np.lexsort((sub.dt.values, sub.cell.values))  # contiguous cells, time order inside
+        sub, F = sub.iloc[order], F[order]
+        y = sub["T"].values
+        n = len(y)
+        cells = sub.cell.values
+        cell_d = pd.get_dummies(sub.cell).values.astype(float)
+        meth_d = pd.get_dummies(sub.method).values.astype(float)
+        Z0 = np.column_stack([cell_d, meth_d, season_tod(sub)])
+        Q0, Q1 = basis(Z0), basis(np.column_stack([Z0, F]))
+        q, df1 = Q1.shape[1] - Q0.shape[1], n - Q1.shape[1]
+        rec = dict(valid=q >= 1 and df1 >= 2)
+        Xs = np.column_stack([Z0, y])
+        for j, k in enumerate(("F1", "F4")):
+            b, se = ols_slope(Xs, F[:, j], Xs.shape[1] - 1)
+            m = F[:, j].mean()
+            rec[f"slope_{k}"], rec[f"se_{k}"] = 100 * b / m, 100 * se / m
+        blocks = (sub.cell + "|" + sub.month).values
+        if rec["valid"] and len(np.unique(blocks)) >= 5:
+            Fstat = lambda Y: ((rss(Q0, Y) - rss(Q1, Y)) / q) / (rss(Q1, Y) / df1)
+            rec["F_obs"] = Fstat(y[:, None])[0]
+            yhat0 = Q0 @ (Q0.T @ y)
+            e0 = y - yhat0
+            bcode, ccode, pos = pd.factorize(blocks)[0], pd.factorize(cells)[0], np.arange(n)
+            Y1 = np.empty((n, N_PERM_A))
+            for p in range(N_PERM_A):
+                bkey = rng.random(bcode.max() + 1)
+                Y1[:, p] = yhat0 + e0[np.lexsort((pos, bkey[bcode], ccode))]
+            rec["F_P1R"] = Fstat(Y1)
+        per.append(rec)
+    out = {}
+    pooled = {}
+    for k in ("F1", "F4"):
+        est, sep = dersimonian_laird(np.array([r[f"slope_{k}"] for r in per]), np.array([r[f"se_{k}"] for r in per]))
+        pooled[k] = (est, sep)
+        out[f"pooledR_{k}"], out[f"pooledR_se_{k}"] = est, sep
+    ci_excl0 = any(np.isfinite(pooled[k][0]) and abs(pooled[k][0]) - 1.96 * pooled[k][1] > 0 for k in ("F1", "F4"))
+    tost_both = all(np.isfinite(pooled[k][0]) and abs(pooled[k][0]) + 1.645 * pooled[k][1] < TOST_MARGIN for k in ("F1", "F4"))
+    valid = [r for r in per if "F_P1R" in r]
+    out["n_valid_P1R"] = len(valid)
+    if len(valid) < 4:
+        out["A_P1R_p"], out["A_P1R"] = np.nan, "UNRESOLVED"
+        return out
+    S_obs = sum(r["F_obs"] for r in valid)
+    S_null = np.sum([r["F_P1R"] for r in valid], axis=0)
+    p = (1 + (S_null >= S_obs).sum()) / (N_PERM_A + 1)
+    out["A_P1R_p"] = p
+    out["A_P1R"] = "PASS" if (p < 0.05 and ci_excl0) else ("FAIL" if tost_both else "UNRESOLVED")
+    return out
+
+
 # ---------------------------------------------------------------- G1-P
 
 def ridge_multi(Xf, Yf, Xp, alpha):
@@ -392,6 +451,21 @@ def g1p(rng, s, feats):
         macro = np.nanmean(per_sp, axis=1)
         boots[name] = (np.nanpercentile(macro, 2.5), np.nanpercentile(macro, 97.5))
         out[f"{name}_lo"], out[f"{name}_hi"] = boots[name]
+        # S0b R-P interval candidates (I1 = the percentile interval above); no extra random draws
+        G = len(rec_ids)
+        theta = out[name]
+        tq = t_dist.ppf(0.975, G - 1)
+        out[f"{name}_I2_lo"], out[f"{name}_I2_hi"] = np.nanpercentile(macro, 1.25), np.nanpercentile(macro, 98.75)
+        jk = []
+        for g in range(G):
+            keep = inv != g
+            per = [d[keep & (sp_inv == j)].mean() for j in range(len(sp_codes)) if (keep & (sp_inv == j)).any()]
+            jk.append(np.mean(per))
+        jk = np.array(jk)
+        se_jk = math.sqrt((G - 1) / G * ((jk - jk.mean()) ** 2).sum())
+        out[f"{name}_I3_lo"], out[f"{name}_I3_hi"] = theta - tq * se_jk, theta + tq * se_jk
+        se_b = np.nanstd(macro, ddof=1) * math.sqrt(G / (G - 1))
+        out[f"{name}_I4_lo"], out[f"{name}_I4_hi"] = theta - tq * se_b, theta + tq * se_b
     # C3: macro MAE of acoustic vs each permutation
     c3 = {}
     for sp, abs_sum, n in c3_rows:
@@ -403,6 +477,9 @@ def g1p(rng, s, feats):
     out["C3_rank"] = (mae.e_A.mean() < macro_c3).mean()
     passed = out["P1_lo"] > DELTA_PRED and out["P2_lo"] > 0 and out["C3_rank"] >= 0.95
     out["P"] = "PASS" if passed else ("FAIL" if out["P1_hi"] < DELTA_PRED else "UNRESOLVED")
+    for iv in ("I2", "I3", "I4"):
+        ok = out[f"P1_{iv}_lo"] > DELTA_PRED and out[f"P2_{iv}_lo"] > 0 and out["C3_rank"] >= 0.95
+        out[f"P_{iv}"] = "PASS" if ok else ("FAIL" if out[f"P1_{iv}_hi"] < DELTA_PRED else "UNRESOLVED")
     return out
 
 
@@ -423,6 +500,8 @@ def run_one(args):
     out = dict(scenario=scen, rep=rep)
     out.update(g1a(rng, s, feats))
     out.update(g1p(rng, s, feats))
+    # S0b: separate stream so every S0 quantity above is reproduced exactly
+    out.update(g1a_repair(np.random.default_rng([0, list(SCENARIOS).index(scen), rep, 1]), s, feats))
     return out
 
 
