@@ -10,7 +10,7 @@
 | Step | Location |
 |---|---|
 | 1–3 Problem, literature, gap | [literature_review.md](literature_review.md), [references.bib](references.bib), [farm_visit_questions.md](farm_visit_questions.md) |
-| 4–5 Objective, question / hypothesis | [experiments.md](experiments.md) (per-experiment hypothesis), paper Introduction |
+| 4–5 Objective, question / hypothesis | [objectives.md](objectives.md) |
 | 6–8 Requirements, candidates, method selection | [superpowers/specs/](superpowers/specs/) |
 | 9 Methodology (frozen before running) | [experiments.md](experiments.md) entry: hypothesis + metric / gate, `configs/<name>.yaml` |
 | 10 Implementation | `src/cricket_perception/`, `tests/` |
