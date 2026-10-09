@@ -264,8 +264,12 @@ def g1a(rng, s, feats):
     return out
 
 
-def g1a_repair(rng, s, feats):
-    """S0b R-A: M0 with recorder × device cell fixed effects; block permutation (cell × month) within cell."""
+IDENT = dict(min_q=2, min_df=5, min_informative=10, min_coverage=0.30)  # proposed rev-3 identifiability rule
+
+
+def g1a_repair(rng, s, feats, ident_rules=False):
+    """S0b R-A: M0 with recorder × device cell fixed effects; block permutation (cell × month) within cell.
+    ident_rules=True additionally marks a species invalid when the proposed identifiability rule fails."""
     per = []
     for sp, idx in s.groupby("species").indices.items():
         sub = s.iloc[idx].copy()
@@ -290,6 +294,13 @@ def g1a_repair(rng, s, feats):
             m = F[:, j].mean()
             rec[f"slope_{k}"], rec[f"se_{k}"] = 100 * b / m, 100 * se / m
         blocks = (sub.cell + "|" + sub.month).values
+        if ident_rules:
+            c = sub.groupby("cell")["T"].agg(["size", "nunique"])
+            informative = int(c[(c["size"] >= 2) & (c["nunique"] >= 2)]["size"].sum())
+            nb = pd.Series(blocks).groupby(cells).nunique()
+            coverage = float((pd.Series(cells).map(nb) >= 2).mean())
+            rec["valid"] = rec["valid"] and q >= IDENT["min_q"] and df1 >= IDENT["min_df"] \
+                and informative >= IDENT["min_informative"] and coverage >= IDENT["min_coverage"]
         if rec["valid"] and len(np.unique(blocks)) >= 5:
             Fstat = lambda Y: ((rss(Q0, Y) - rss(Q1, Y)) / q) / (rss(Q1, Y) / df1)
             rec["F_obs"] = Fstat(y[:, None])[0]

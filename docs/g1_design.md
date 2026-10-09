@@ -1,7 +1,7 @@
-# G1 — Biological Signal Validation: Design (DRAFT FOR REVIEW, rev 3)
+# G1 — Biological Signal Validation: Design (DRAFT FOR REVIEW, rev 3.1)
 
-Status: **DESIGN REVIEW — revision 3** — not frozen, no audio opened. Values marked *PROPOSED* become binding only when this document is set to **CONTRACT FROZEN** in a commit.
-Pipeline: `G0 CLOSED (d3f2877) → G1 DESIGN REVIEW → G1 CONTRACT FROZEN → DEV CALIBRATION → AUDIO ACCESS → G1 EXPERIMENT → G1 VERDICT`
+Status: **DESIGN REVIEW — revision 3.1** — not frozen, no audio opened. Values marked *PROPOSED* become binding only when this document is set to **CONTRACT FROZEN** in a commit.
+Pipeline: `G0 CLOSED (d3f2877) → G1 DESIGN REVIEW → PARITY CHECK → DEV CALIBRATION (non-cohort audio only) → G1 CONTRACT FROZEN → COHORT AUDIO ACCESS → G1 EXPERIMENT → G1 VERDICT`. Development audio access and cohort audio access are separate authorisation boundaries.
 Inputs: [g0_audit.md](g0_audit.md) (primary cohort), `runs/g0/sessions.csv`. Evidence for rev 3: [g1_s0.md](g1_s0.md) (S0 at `6ddb2fe`, S0b at `f94d9ce`).
 
 Revision 3 (2026-10-09) adopts two **simulation-informed amendments made before any cohort audio access**, each with a mechanism-level justification and tested against the S0 null and alternative scenarios:
@@ -121,7 +121,17 @@ Why the cell, not the recorder: 25 of 81 species × recorder pairs switch device
 3. Refit M0R and M1R on `T_perm`; record the partial F for {F1, F4}.
 4. Per-species p = share of permuted F ≥ observed F; 10,000 permutations, seed 0.
 
-Exchangeability assumption: within a cell, residual blocks are exchangeable. Validity: a species needs ≥ 5 blocks, otherwise its test is invalid.
+Exchangeability assumption: within a cell, residual blocks are exchangeable. Fixed-effect cells define the nuisance structure; permutation blocks define which residuals are exchanged. Residuals in single-block cells never move: 37–62 % of sessions per species can move (metadata, [g1_s0.md](g1_s0.md) §S0c).
+
+**Validity and identifiability (*PROPOSED* in rev 3.1, checked in S0c).** A species' test is **NOT IDENTIFIABLE** — excluded from the combined statistic and counted as invalid — if, on its analysed complete-case subset:
+
+- there are fewer than 5 cell × month blocks;
+- the rank increment of {F1, F4} over M0R is < 2;
+- the residual df of M1R is < 5;
+- fewer than 10 sessions lie in informative cells;
+- fewer than 30 % of sessions lie in cells with ≥ 2 blocks.
+
+The thresholds were fixed from metadata and simulation only, before any audio. In S0c the rule kept null rejection ≤ 0.055 and raised PASS at oracle Δ = 1.0 °C from 0.86 to 0.92.
 
 **Simulated operating characteristics** (S0b, 1,000 replicates each, synthetic features on real metadata):
 
@@ -132,7 +142,8 @@ Exchangeability assumption: within a cell, residual blocks are exchangeable. Val
 
 - design-matrix rank of M0R and M1R, and the residual degrees of freedom per species;
 - number of cells; number of informative cells (≥ 2 independent sessions **and** non-constant T); number of sessions in informative cells — only these inform the within-cell association;
-- number of cell × month blocks.
+- number of cell × month blocks, singleton blocks, share of sessions that can move, and log₁₀ of distinct block orders;
+- the NOT IDENTIFIABLE status per species, and which rule triggered it.
 
 Metadata-only preview, before the quality gate:
 
@@ -208,7 +219,7 @@ Recorder identity is never an input. Unseen device categories at test time map t
 | --- | --- |
 | PASS | combined P1R p < 0.05, **and** the pooled slope of F1 or F4 has a 95 % CI excluding 0 |
 | FAIL | TOST establishes equivalence within ±0.5 %/°C for **both** F1 and F4 |
-| UNRESOLVED | otherwise; or fewer than 4 species with a valid test (≥ 5 cell × month blocks) |
+| UNRESOLVED | otherwise; or fewer than 4 species with a valid, identifiable test (§6.1) |
 
 **G1-P** (confirmatory model, LORO)
 
@@ -228,18 +239,25 @@ Notes:
   - No deterministic minimum improvement guarantees PASS, because PASS also depends on uncertainty, cluster structure and model capacity.
   - No false PASS was observed under the null or shortcut scenarios (1,000 replicates each). This bounds the rate; it does not make it zero.
 
-## 8. Freeze rules
+## 8. Implementation parity
+
+- The G1 experiment calls the same functions that produced S0b/S0c: `g1a_repair(..., ident_rules=True)` and `g1p` in `scripts/g1/s0_simulation.py`, with real features in place of synthetic ones. S0c verified that these reproduce S0b exactly.
+- The only intended differences from the simulation are the permutation counts, which change p-value resolution but not validity: 10,000 (G1-A) and 1,000 (C3) instead of 999 and 199.
+
+## 9. Freeze rules
 
 - After freeze, §3–§7 change only through labelled post-hoc amendments, which are reported separately and cannot alter the verdict.
 - §5 adjustments are allowed only before cohort audio is decoded, within the listed parameters, using outcome-blind criteria, with every candidate logged.
 - No test-fold result may inform features, thresholds or hyperparameters.
 
-## 9. Status of review points
+## 10. Status of review points
 
 | Point | Resolution |
 | --- | --- |
 | Power of G1-P (rev 2 §9.1) | Quantified by S0/S0b; not feasibility-limited (PASS 0.628 at oracle 2 °C with I2) |
 | Temporal-dependence switch (rev 2 §9.2) | Replaced: block permutation is primary outright (P1R) |
 | `dvc` normalisation (rev 2 §9.3) | Fixed in §6.3; alias dictionary, if any, versioned before audio |
+| P1R implementation parity (rev 3 review) | PASS — S0c reproduces S0b exactly |
+| Identifiability rule (rev 3 review) | PROPOSED in rev 3.1; checked in S0c |
 | Remaining limitation | I2 under-covers the recorder-shortcut scenario (0.913); reported, not repaired |
 | Cohort audio | **BLOCKED** until the contract is frozen and development calibration (§5) is committed |
