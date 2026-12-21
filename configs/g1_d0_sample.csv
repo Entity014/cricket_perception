@@ -1,0 +1,101 @@
+xc_id,species_name,contributor,method,smp,rate_bin,dvc
+751459,Nemobius_sylvestris,Baudewijn Odé,field recording,44100,44.1-48k,Sony TCD-D3 (DAT)
+751485,Gampsocleis_glabra,Baudewijn Odé,field recording,44100,44.1-48k,Sony TCD-D3 (DAT)
+780248,Chorthippus_binotatus,Cedric Mroczko,field recording,44100,44.1-48k,?
+783703,Arcyptera_tornosi,Cedric Mroczko,field recording,44100,44.1-48k,?
+786819,Chorthippus_vagans,Baudewijn Odé,field recording,44100,44.1-48k,Tascam HD-P2 (CF)
+846279,Omocestus_rufipes,Baudewijn Odé,field recording,44100,44.1-48k,Tascam HD-P2 (CF)
+848891,Bradyporus_dasypus,Baudewijn Odé,field recording,44100,44.1-48k,Tascam HD-P2 (CF)
+866125,Ancistrura_nigrovittata,K.-G. Heller,field recording,44100,44.1-48k,Uher 4200IC (Tape)
+866527,Conocephalus_fuscus,K.-G. Heller,field recording,44100,44.1-48k,Uher 4200IC (Tape)
+867422,Bicolorana_bicolor,K.-G. Heller,field recording,44100,44.1-48k,Uher 4200IC (Tape)
+867915,Pholidoptera_fallax,K.-G. Heller,field recording,44100,44.1-48k,Uher 4200IC (Tape)
+867918,Pholidoptera_fallax,K.-G. Heller,field recording,44100,44.1-48k,Uher 4200IC (Tape)
+869891,Psorodonotus_macedonicus,K.-G. Heller,field recording,44100,44.1-48k,Uher 4200IC (Tape)
+870028,Polysarcus_denticauda,K.-G. Heller,field recording,44100,44.1-48k,Uher 4200IC (Tape)
+870369,Steropleurus_andalusius,K.-G. Heller,field recording,44100,44.1-48k,Uher 4200IC (Tape)
+870565,Uromenus_rugosicollis,K.-G. Heller,field recording,44100,44.1-48k,Uher 4200IC (Tape)
+909111,Gryllus_pennsylvanicus,Daniel Parker,field recording,44100,44.1-48k,Olympus LS-100
+779094,Arcyptera_tornosi,Cedric Mroczko,field recording,88200,64-96k,Tascam DR-100 mkIII
+779283,Lluciapomaresius_stalii,Cedric Mroczko,field recording,88200,64-96k,Tascam DR-100 mkIII
+779354,Neocallicrania_miegii,Cedric Mroczko,field recording,96000,64-96k,Sony PCM-M10
+854031,Gryllotalpa_africana,Baudewijn Odé,field recording,96000,64-96k,Olympus LS-100 (SD)
+854082,Neocallicrania_selligera,Baudewijn Odé,field recording,96000,64-96k,Olympus LS-100 (SD)
+854093,Chorthippus_binotatus,Baudewijn Odé,field recording,96000,64-96k,Olympus LS-100 (SD)
+864792,Chorthippus_dorsatus,S. Ingrisch,field recording,96000,64-96k,Sony WM-D3 (Cassette)
+864843,Chorthippus_biguttulus,S. Ingrisch,field recording,96000,64-96k,Sony WM-D3 (Cassette)
+864861,Chorthippus_biguttulus,S. Ingrisch,field recording,96000,64-96k,Sony WM-D3 (Cassette)
+864882,Stenobothrus_lineatus,S. Ingrisch,field recording,96000,64-96k,Sony WM-D3 (Cassette)
+864896,Chorthippus_biguttulus,S. Ingrisch,field recording,96000,64-96k,Sony WM-D3 (Cassette)
+864942,Euchorthippus_declivus,S. Ingrisch,field recording,96000,64-96k,Sony WM-D3 (Cassette)
+874103,Mecopoda_elongata,S. Ingrisch,field recording,96000,64-96k,Sony WM-D3 (Cassette)
+885030,Tettigonia_caudata,K.-G. Heller,field recording,96000,64-96k,Zoom
+900095,Gryllus_campestris,Cedric Mroczko,field recording,96000,64-96k,Fostex FR2
+908140,Poecilimon_ornatus,Dragan Chobanov,field recording,96000,64-96k,Zoom H2 Recorder
+929269,Polionemobius_taprobanense,Ray Tsu 诸仁,field recording,96000,64-96k,Tascam DR-100MKIII
+759489,Ephippigerida_areolaria,Baudewijn Odé,field recording,256000,>96k,iPhone
+814880,Gryllus_campestris,Leo,field recording,192000,>96k,Zoom F3
+818358,Uromenus_rugosicollis,Cedric Mroczko,field recording,192000,>96k,Sony PCM-D100
+824251,Myrmeleotettix_maculatus,Cedric Mroczko,field recording,192000,>96k,Zoom F3
+829629,Ruspolia_nitidula,brickegickel,field recording,256000,>96k,Samsung XCover Pro
+847286,Omocestus_bolivari,Baudewijn Odé,field recording,312500,>96k,Batlogger2 (SD)
+847906,Saga_hellenica,Baudewijn Odé,field recording,312500,>96k,Batlogger2 (SD)
+847990,Chorthippus_jacobsi,Baudewijn Odé,field recording,384000,>96k,iPhone
+849738,Steropleurus_andalusius,Baudewijn Odé,field recording,384000,>96k,iPhone
+849923,Saga_hellenica,Baudewijn Odé,field recording,384000,>96k,iPhone
+849925,Stenobothrus_rubicundulus,Baudewijn Odé,field recording,384000,>96k,iPhone
+849946,Poecilimon_jonicus,Baudewijn Odé,field recording,384000,>96k,iPhone
+849985,Pholidoptera_femorata,Baudewijn Odé,field recording,384000,>96k,iPhone
+850037,Eupholidoptera_schmidti,Baudewijn Odé,field recording,384000,>96k,iPhone
+898723,Gryllus_campestris,Cedric Mroczko,field recording,192000,>96k,Sound Devices MixPre-3 II
+902376,Chorthippus_apicalis,Tomás Gris,field recording,192000,>96k,Zoom F3
+922482,Roeseliana_roeselii,Cedric Mroczko,field recording,192000,>96k,Sound Devices MixPre 3 II
+751313,Tylopsis_lilifolia,Baudewijn Odé,studio recording,44100,44.1-48k,Sony TCD-D3 (DAT)
+751357,Chorthippus_dorsatus,Baudewijn Odé,studio recording,44100,44.1-48k,Sony TCD-D3 (DAT)
+751790,Omocestus_rufipes,Baudewijn Odé,studio recording,44100,44.1-48k,Sony TCD-D3 (DAT)
+751989,Stenobothrus_lineatus,Baudewijn Odé,studio recording,44100,44.1-48k,Sony TCD-D3 (DAT)
+752324,Rhacocleis_annulata,Baudewijn Odé,studio recording,44100,44.1-48k,Sony TCD-D3 (DAT)
+752486,Chorthippus_bornhalmi,Baudewijn Odé,studio recording,44100,44.1-48k,Sony TCD-D3 (DAT)
+752531,Chorthippus_apricarius,Baudewijn Odé,studio recording,44100,44.1-48k,Tascam DA-P1 (DAT)
+860834,Yersinella_raymondii,Baudewijn Odé,studio recording,44100,44.1-48k,Tascam HD-P2 (CF)
+866558,Conocephalus_fuscus,K.-G. Heller,studio recording,44100,44.1-48k,Uher 4200IC (Tape)
+866975,Eupholidoptera_megastyla,K.-G. Heller,studio recording,44100,44.1-48k,Uher 4200IC (Tape)
+868049,Pholidoptera_stankoi,K.-G. Heller,studio recording,44100,44.1-48k,Uher 4200IC (Tape)
+868870,Poecilimon_jonicus,K.-G. Heller,studio recording,44100,44.1-48k,Uher 4200IC (Tape)
+869556,Poecilimon_sanctipauli,K.-G. Heller,studio recording,44100,44.1-48k,Sony WM-D3 (Cassette)
+875088,Phyllomimus_inversus,K.-G. Heller,studio recording,44100,44.1-48k,Uher 4200IC (Tape)
+885003,Calliphona_koenigi,K.-G. Heller,studio recording,44100,44.1-48k,iBook+M-Audio Transit USB
+887150,Poecilimon_hamatus,K.-G. Heller,studio recording,44100,44.1-48k,SONY TCD-D7 DAT
+887384,Rhacocleis_lithoscirtetes,K.-G. Heller,studio recording,44100,44.1-48k,Uher4200IC
+848978,Sorapagus_catalaunicus,Baudewijn Odé,studio recording,96000,64-96k,MixPre-3 II (SD)
+854214,Eupholidoptera_smyrnensis,Baudewijn Odé,studio recording,96000,64-96k,Olympus LS-100 (SD)
+865162,Isophya_clara,S. Ingrisch,studio recording,96000,64-96k,Kenwood KX880HX (Tape)
+865262,Pachytrachis_gracilis,S. Ingrisch,studio recording,96000,64-96k,Kenwood KX880HX (Tape)
+865473,Chorthippus_eisentrauti,S. Ingrisch,studio recording,96000,64-96k,Kenwood KX880HX (Tape)
+865662,Chorthippus_mollis,S. Ingrisch,studio recording,96000,64-96k,Aiwa (DAT)
+865851,Chorthippus_eisentrauti,S. Ingrisch,studio recording,96000,64-96k,Aiwa (DAT)
+876412,Isophya_obtusa,Dragan Chobanov,studio recording,96000,64-96k,TransitUSB card
+876414,Isophya_rectipennis,Dragan Chobanov,studio recording,96000,64-96k,TransitUSB card
+877183,Poecilimon_chopardi,Dragan Chobanov,studio recording,96000,64-96k,ZOOM H2
+877204,Poecilimon_macedonicus,Dragan Chobanov,studio recording,96000,64-96k,TransitUSB card
+877419,Poecilimon_luschani,Dragan Chobanov,studio recording,96000,64-96k,TransitUSB card
+885875,Phaneroptera_falcata,K.-G. Heller,studio recording,64000,64-96k,iBook+M-Audio Transit USB
+886851,Tettigonia_caudata,K.-G. Heller,studio recording,96000,64-96k,
+886879,Parnassiana_coracis,K.-G. Heller,studio recording,96000,64-96k,iBook G4+M-Audio Transit USB
+907695,Bicolorana_bicolor,Dragan Chobanov,studio recording,96000,64-96k,Zoom H2 Recorder
+850087,Saga_hellenica,Baudewijn Odé,studio recording,384000,>96k,iPhone
+866056,Acrometopa_macropoda,K.-G. Heller,studio recording,125000,>96k,Racal (Tape)
+866280,Antaxius_kraussii,K.-G. Heller,studio recording,125000,>96k,Racal (Tape)
+866705,Decticus_verrucivorus,K.-G. Heller,studio recording,125000,>96k,Racal (Tape)
+866916,Eupholidoptera_schmidti,K.-G. Heller,studio recording,125000,>96k,Racal (Tape)
+867674,Metaplastes_ornatus,K.-G. Heller,studio recording,125000,>96k,Racal (Tape)
+867972,Pholidoptera_griseoaptera,K.-G. Heller,studio recording,125000,>96k,Racal (Tape)
+869160,Poecilimon_nobilis,K.-G. Heller,studio recording,125000,>96k,Racal (Tape)
+869636,Poecilimon_thoracicus,K.-G. Heller,studio recording,250000,>96k,Racal (Tape)
+869837,Poecilimon_zwicki,K.-G. Heller,studio recording,125000,>96k,Racal (Tape)
+885952,Calliphona_koenigi,K.-G. Heller,studio recording,192000,>96k,Pettersson D1000X
+907396,Eupholidoptera_megastyla,Dragan Chobanov,studio recording,192000,>96k,Tascam DR-680MKII
+907501,Poecilimon_deplanatus,Dragan Chobanov,studio recording,192000,>96k,Tascam DR-680MKII
+907507,Poecilimon_paros,Dragan Chobanov,studio recording,192000,>96k,Tascam DR-680MKII
+907560,Roeseliana_ambitiosa,Dragan Chobanov,studio recording,192000,>96k,Tascam DR-680MKII
+907819,Parnassiana_chelmos,Dragan Chobanov,studio recording,192000,>96k,Tascam DR-680MKII
