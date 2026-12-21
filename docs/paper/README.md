@@ -6,7 +6,7 @@ Backup: DCASE 2027 Workshop.
 `main.tex` uses `IEEEtran` as a placeholder until the EUSIPCO template is published.
 
 - `figures/`, `tables/` — **generated** by `scripts/make_figures.py` from `runs/`; never edit by hand.
-- Bibliography is shared with the literature review: `../docs/references.bib`.
+- Bibliography is shared with the literature review: `../references.bib`.
 
 Build:
 

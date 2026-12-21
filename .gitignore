@@ -54,11 +54,11 @@ logs/
 runs/
 
 # LaTeX build
-perception/paper/*.aux
-perception/paper/*.bbl
-perception/paper/*.blg
-perception/paper/*.fdb_latexmk
-perception/paper/*.fls
-perception/paper/*.out
-perception/paper/*.synctex.gz
-perception/paper/main.pdf
+docs/paper/*.aux
+docs/paper/*.bbl
+docs/paper/*.blg
+docs/paper/*.fdb_latexmk
+docs/paper/*.fls
+docs/paper/*.out
+docs/paper/*.synctex.gz
+docs/paper/main.pdf

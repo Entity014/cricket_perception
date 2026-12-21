@@ -17,7 +17,7 @@
 | 11 Execution | `scripts/run_experiment.py` → `runs/<id>/` |
 | 12–13 Evaluation, analysis | `scripts/make_figures.py` → `paper/figures/`, `paper/tables/` |
 | Traceability (question → claim) | claim → evidence table in [experiments.md](experiments.md) |
-| 14–18 Results … future work | [../paper/main.tex](../paper/main.tex) |
+| 14–18 Results … future work | [paper/main.tex](paper/main.tex) |
 
 ---
 

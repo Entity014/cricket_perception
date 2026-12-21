@@ -12,4 +12,4 @@
 | [farm_visit_questions.md](farm_visit_questions.md) | open questions for the farm / domain expert |
 | [superpowers/specs/](superpowers/specs/), [superpowers/plans/](superpowers/plans/) | design specs and implementation plans |
 
-The manuscript itself lives in [../paper/](../paper/).
+The manuscript itself lives in [paper/](paper/).
