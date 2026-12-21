@@ -80,7 +80,7 @@ flowchart TD
 ## โครงสร้างโปรเจกต์
 
 ```
-cricket_perception/
+cricket_perception/perception/     # เอกสารและ paper อยู่ที่ ../docs/ ส่วนอุปกรณ์อัดเสียงอยู่ที่ ../hardware/
 ├── src/cricket_perception/
 │   ├── audio_utils.py      # load, segment, denoise
 │   ├── features.py         # MFCC, Spectral, RMS, ACI, FeatureExtractor
@@ -101,13 +101,6 @@ cricket_perception/
 ├── configs/                        # 1 YAML ต่อ 1 การทดลอง
 ├── runs/                           # ผลการรัน (gitignored) — runs/legacy_unsupervised/ = ผลจาก notebooks เดิม
 ├── tests/
-├── paper/                          # ต้นฉบับ LaTeX (EUSIPCO 2027); figures/ tables/ สร้างจากสคริปต์เท่านั้น
-├── docs/
-│   ├── experiments.md              # log การทดลอง + ตาราง claim → หลักฐาน
-│   ├── literature_review.md, references.bib, papers/
-│   └── superpowers/specs, plans
-../hardware/firmware/           # อุปกรณ์อัดเสียง (ไม่อยู่ในขอบเขต paper)
-├── CLAUDE.md                       # กฎของโปรเจกต์
 ├── requirements.txt
 └── pyproject.toml
 ```
