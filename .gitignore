@@ -62,3 +62,6 @@ docs/paper/*.fls
 docs/paper/*.out
 docs/paper/*.synctex.gz
 docs/paper/main.pdf
+
+# Third-party PDFs: kept locally, not redistributed
+docs/papers/
