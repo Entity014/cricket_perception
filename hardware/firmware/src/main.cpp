@@ -1,4 +1,5 @@
 #include <Arduino.h>
+#include <ESPmDNS.h>
 #include <HTTPClient.h>
 #include <SD.h>
 #include <SPI.h>
@@ -9,21 +10,22 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <Preferences.h>
+#include <Update.h>
 
 namespace
 {
   // ==========================================
   // Config — เปลี่ยนก่อน flash แต่ละ node
   // ==========================================
-  constexpr bool IS_MAIN_NODE = false; // false สำหรับ secondary
-  constexpr int NODE_ID = 2;           // 0 = main, 1, 2 = secondary
+  constexpr bool IS_MAIN_NODE = true;  // false สำหรับ secondary
+  constexpr int NODE_ID = 0;           // 0 = main, 1, 2 = secondary
 
   // Growth stage ของบ่อที่ node นี้ติดตั้งอยู่ (1 บ่อ = 1 stage) — เลือก/แก้ได้ผ่านหน้าเว็บของ node นั้นๆ
   // โดยไม่ต้อง reflash (เก็บใน NVS ผ่าน Preferences) ค่านี้คือ default ตอน flash ครั้งแรกเท่านั้น
   // ใช้เลข 1-4 แทนชื่อ stage ไปก่อน เพราะ taxonomy ยัง unconfirmed จากผู้เชี่ยวชาญ
-  constexpr char DEFAULT_STAGE_LABEL[] = "1";
-  constexpr const char *STAGE_OPTIONS[] = {"1", "2", "3", "4"};
-  constexpr size_t STAGE_OPTIONS_COUNT = 4;
+  constexpr char DEFAULT_STAGE_LABEL[] = "background";
+  constexpr const char *STAGE_OPTIONS[] = {"background", "1", "2", "3", "4"};
+  constexpr size_t STAGE_OPTIONS_COUNT = 5;
 
   // --- Pins ---
   constexpr int MIC_WS_PIN = 42;
@@ -39,28 +41,6 @@ namespace
   constexpr uint32_t SAMPLE_RATE = 22050; // ตรงกับ Python pipeline (sr=22050)
   constexpr size_t I2S_SAMPLES = 1024;
   constexpr uint32_t MAX_FILE_SIZE = 100UL * 1024 * 1024;
-
-  // --- AGC ---
-  constexpr int16_t AGC_GAIN_MIN = 1;
-  constexpr int16_t AGC_GAIN_MAX = 16;
-  constexpr float AGC_TARGET_RMS = 2500.0f; // target ≈ -22 dBFS (ไม่ clip)
-  constexpr float AGC_ALPHA = 0.05f;        // EMA smoothing (ปรับช้า → ป้องกัน oscillation)
-  int16_t micGain = 4;                      // ปรับได้ runtime (ไม่ใช่ constexpr)
-
-  // --- Adaptive noise floor ---
-  // แทนที่จะ calibrate ครั้งเดียวตอน start (ต้องเงียบ ซึ่งบังคับจิ้งหรีดไม่ได้) ให้ไล่ตาม noise floor
-  // ต่อเนื่องด้วย asymmetric EMA ตลอดเวลาที่ isRecording: ตามลงไวเมื่อเจอช่วงเงียบจริงระหว่าง chirp,
-  // ตามขึ้นช้ามากกันไม่ให้ chirp เองดันพื้นเสียงขึ้นเรื่อยๆ
-  constexpr float NOISE_FLOOR_ALPHA_DOWN = 0.05f;
-  constexpr float NOISE_FLOOR_ALPHA_UP = 0.0005f;
-
-  // --- Auto-record (trigger on sound, stop after prolonged silence) ---
-  // ยังไม่มีข้อมูลภาคสนามเรื่องช่วงเงียบระหว่าง calling bout ของจิ้งหรีดไทยจริงๆ
-  // ค่าเริ่มต้นอิงจากงานวิจัย Gryllus (calling bout ยาวได้ถึง ~2 นาที, เสียง chirp ภายใน bout ห่างกัน <0.5s)
-  // ตั้ง SILENCE_HANG_MS ให้ยาวพอไม่ตัดกลาง bout แต่ปรับได้ตามข้อมูลจริงหน้างานทีหลัง
-  constexpr float THRESHOLD_MULTIPLIER = 3.0f;     // เสียงต้องดังกว่า noise floor กี่เท่าถึงเริ่มอัด (trigger)
-  constexpr unsigned long SILENCE_HANG_MS = 15000; // เงียบติดต่อกันนานเท่านี้ถึงหยุดไฟล์ (default 15s)
-  constexpr size_t PRE_BUFFER_CHUNKS = 15;         // ~0.7s ก่อน trigger เก็บไว้กันเสียงต้น chirp หาย
 
   // --- WiFi ---
   constexpr char AP_SSID[] = "Cricket-Audio";
@@ -87,17 +67,15 @@ namespace
   Preferences stagePrefs;
   String currentStageLabel;          // stage ปัจจุบันของ node นี้ โหลดจาก NVS ตอน boot, แก้ผ่าน /stage/set
   volatile bool isRecording = false; // session ทั้งหมด (ตั้งแต่กด start ถึง stop) ไม่ใช่แค่ตอนกำลังเขียนไฟล์
-  volatile bool burstActive = false; // true เฉพาะตอนกำลังเขียนไฟล์เสียง (มีเสียงจริงเกิน threshold)
+  volatile bool burstActive = false; // true ตอนมีไฟล์เสียงเปิดเขียนอยู่
   bool sdReady = false;
   bool i2sReady = false;
   uint32_t wavDataBytes = 0;
   int audioFileIndex = 0;
+  uint32_t recordStartMs = 0;
+  uint32_t lastFlushMs = 0;
+  constexpr uint32_t FLUSH_INTERVAL_MS = 10000; // แบตหมด/ไฟดับ จะเสียเสียงไม่เกินช่วงนี้
   SemaphoreHandle_t sdMutex;
-
-  float noiseFloorRms = 0.0f;         // เสียงพื้นหลัง ปรับต่อเนื่องด้วย adaptive EMA ระหว่างอัด ไม่ใช่ calibrate ครั้งเดียวตอน start
-  bool noiseFloorInitialized = false; // true หลังมี chunk แรกเข้ามา seed ค่าเริ่มต้น (persist ข้าม start/stop session)
-  float soundThreshold = 0.0f;        // = noiseFloorRms * THRESHOLD_MULTIPLIER, คำนวณใหม่ทุก chunk
-  unsigned long lastLoudMs = 0;       // เวลาล่าสุดที่ RMS เกิน threshold (ใช้กับ silence-hang timer)
 
   unsigned long lastDhtReadTime = 0;
   constexpr unsigned long DHT_INTERVAL = 10000;
@@ -142,41 +120,6 @@ namespace
 
   int32_t i2sRaw[I2S_SAMPLES];
   int16_t pcmBuffer[I2S_SAMPLES];
-
-  // --- Pre-trigger ring buffer (เก็บเสียงล่าสุดไว้ตอน "ฟังเฉยๆ" เผื่อ trigger จะได้ไม่เสียเสียงต้น chirp) ---
-  int16_t preBuffer[PRE_BUFFER_CHUNKS][I2S_SAMPLES];
-  size_t preBufSampleCount[PRE_BUFFER_CHUNKS] = {0};
-  size_t preBufIdx = 0;
-  size_t preBufFilled = 0;
-
-  void resetPreBuffer()
-  {
-    preBufIdx = 0;
-    preBufFilled = 0;
-  }
-
-  void pushPreBuffer(const int16_t *buf, size_t count)
-  {
-    memcpy(preBuffer[preBufIdx], buf, count * sizeof(int16_t));
-    preBufSampleCount[preBufIdx] = count;
-    preBufIdx = (preBufIdx + 1) % PRE_BUFFER_CHUNKS;
-    if (preBufFilled < PRE_BUFFER_CHUNKS)
-      preBufFilled++;
-  }
-
-  // เขียน chunk ที่สะสมไว้ก่อน trigger ลงไฟล์ที่เพิ่งเปิด (เรียงเก่า -> ใหม่) — ต้องถือ sdMutex อยู่แล้วตอนเรียก
-  void flushPreBufferToFile()
-  {
-    size_t start = (preBufFilled < PRE_BUFFER_CHUNKS) ? 0 : preBufIdx;
-    for (size_t n = 0; n < preBufFilled; n++)
-    {
-      size_t idx = (start + n) % PRE_BUFFER_CHUNKS;
-      size_t bytes = preBufSampleCount[idx] * sizeof(int16_t);
-      recordingFile.write(reinterpret_cast<uint8_t *>(preBuffer[idx]), bytes);
-      wavDataBytes += bytes;
-    }
-    resetPreBuffer();
-  }
 
   // --- WAV Helpers ---
   void writeLE16(File &f, uint16_t v)
@@ -236,6 +179,8 @@ namespace
       return false;
     wavDataBytes = 0;
     writeWavHeader(recordingFile, 0);
+    recordingFile.flush(); // ให้ไฟล์ปรากฏในการ์ดตั้งแต่เปิด
+    lastFlushMs = millis();
     return true;
   }
 
@@ -254,8 +199,8 @@ namespace
 
     recordingLabel = sanitizeLabel(currentStageLabel);
     audioFileIndex = 0;
-    recordingPath = ""; // ยังไม่มีไฟล์จนกว่าจะมีเสียงเกิน threshold ครั้งแรก
-    dhtLogPath = "";    // กัน DHT logger เขียนทับไฟล์ของ session ก่อนหน้าตอนยังไม่ trigger
+    recordingPath = ""; // audioTask เปิดไฟล์เมื่อได้ chunk แรก
+    dhtLogPath = "";    // กัน DHT logger เขียนทับไฟล์ของ session ก่อนหน้าตอนยังไม่มีไฟล์ใหม่
     currentFolder = "/node" + String(NODE_ID) + "_" + recordingLabel + "_" + String(millis());
     SD.mkdir(currentFolder);
 
@@ -265,20 +210,15 @@ namespace
       meta.println("Node=" + String(NODE_ID));
       meta.println("Label=" + recordingLabel);
       meta.println("Start_ms=" + String(millis()));
-      // ค่า adaptive ล่าสุด ณ ตอน start (0 ถ้ายังไม่เคยมีเสียงเข้าไมค์เลยตั้งแต่ boot) — ค่านี้จะขยับต่อระหว่างอัด ดูค่าสุดท้ายได้ตอน End
-      meta.println("NoiseFloorRMS_atStart=" + String(noiseFloorRms, 2));
-      meta.println("ThresholdMultiplier=" + String(THRESHOLD_MULTIPLIER, 2));
-      meta.println("SilenceHangMs=" + String(SILENCE_HANG_MS));
+      meta.println("Audio=raw"); // ไม่มี gain/trigger: sample = I2S >> 16
       meta.close();
     }
 
-    resetPreBuffer();
     burstActive = false;
-    lastLoudMs = millis();
+    recordStartMs = millis();
     isRecording = true;
     xSemaphoreGive(sdMutex);
-    Serial.println("[Node" + String(NODE_ID) + "] Listening for sound above threshold (adaptive noise floor: " +
-                   String(noiseFloorRms, 2) + ")...");
+    Serial.println("[Node" + String(NODE_ID) + "] Recording started");
     return true;
   }
 
@@ -299,7 +239,6 @@ namespace
     if (meta)
     {
       meta.println("End_ms=" + String(millis()));
-      meta.println("NoiseFloorRMS_atEnd=" + String(noiseFloorRms, 2));
       meta.close();
     }
     xSemaphoreGive(sdMutex);
@@ -307,7 +246,7 @@ namespace
   }
 
   // --- Audio Task (Core 0) ---
-  // ฟังตลอด แต่เขียนลง SD เฉพาะตอนเสียงเกิน soundThreshold (trigger) จนกว่าจะเงียบติดต่อกันเกิน SILENCE_HANG_MS
+  // อัดต่อเนื่องแบบ raw ตั้งแต่ start จนถึง stop
   void recordAudioChunk()
   {
     if (!isRecording)
@@ -320,53 +259,22 @@ namespace
     float sumSq = 0.0f;
     for (size_t i = 0; i < samplesRead; i++)
     {
-      int32_t s = (i2sRaw[i] >> 16) * micGain;
-      pcmBuffer[i] = static_cast<int16_t>(constrain(s, -32768, 32767));
+      pcmBuffer[i] = static_cast<int16_t>(i2sRaw[i] >> 16);
       sumSq += (float)pcmBuffer[i] * pcmBuffer[i];
     }
 
     float rms = sqrtf(sumSq / samplesRead);
     lastRms = rms;
 
-    // Adaptive noise floor: asymmetric EMA ตามลงไว (เจอช่วงเงียบจริงระหว่าง chirp) ตามขึ้นช้ามาก
-    // (กัน chirp เองดันพื้นเสียงขึ้นเรื่อยๆ) — รันตลอดเวลาที่ isRecording แทนการ calibrate ครั้งเดียวตอน start
-    // เพราะภาคสนามจริงบังคับให้จิ้งหรีดเงียบตอน start ไม่ได้
-    if (!noiseFloorInitialized)
-    {
-      noiseFloorRms = rms;
-      noiseFloorInitialized = true;
-    }
-    else
-    {
-      float alpha = (rms < noiseFloorRms) ? NOISE_FLOOR_ALPHA_DOWN : NOISE_FLOOR_ALPHA_UP;
-      noiseFloorRms += alpha * (rms - noiseFloorRms);
-    }
-    soundThreshold = noiseFloorRms * THRESHOLD_MULTIPLIER;
-
-    bool loud = rms > soundThreshold;
-    if (loud)
-      lastLoudMs = millis();
-
-    // AGC: ปรับ gain เฉพาะตอนกำลังอัด burst จริงเท่านั้น — ถ้าปรับตอน "ฟังเฉยๆ" ด้วย gain จะลอยขึ้นเรื่อยๆ
-    // ตอนไม่มีเสียง (เพราะ RMS พื้นหลังต่ำกว่า AGC_TARGET_RMS เสมอ) ทำให้ soundThreshold ที่ adaptive ไว้ใช้ไม่ได้
-    if (burstActive && rms > 50.0f)
-    {
-      float targetGain = micGain * (AGC_TARGET_RMS / rms);
-      micGain = (int16_t)constrain(
-          (int)(micGain + AGC_ALPHA * (targetGain - micGain)),
-          (int)AGC_GAIN_MIN, (int)AGC_GAIN_MAX);
-    }
-
-    if (!burstActive && !loud)
-    {
-      pushPreBuffer(pcmBuffer, samplesRead); // ฟังรอ trigger เฉยๆ เก็บไว้ pre-roll ไม่เขียน SD
-      return;
-    }
-
     const size_t bytesToWrite = samplesRead * sizeof(pcmBuffer[0]);
 
     if (xSemaphoreTake(sdMutex, portMAX_DELAY) != pdTRUE)
       return;
+    if (!isRecording) // Stop อาจมาระหว่างที่ i2s_read ยัง block อยู่
+    {
+      xSemaphoreGive(sdMutex);
+      return;
+    }
 
     if (!burstActive)
     {
@@ -375,9 +283,8 @@ namespace
         xSemaphoreGive(sdMutex);
         return;
       }
-      flushPreBufferToFile(); // เทเสียงที่สะสมไว้ก่อน trigger ลงไฟล์ใหม่ กันเสียงต้น chirp หาย
       burstActive = true;
-      Serial.println("[Node" + String(NODE_ID) + "] Triggered: " + recordingPath);
+      Serial.println("[Node" + String(NODE_ID) + "] Writing: " + recordingPath);
     }
 
     // SD card ทำ internal housekeeping เป็นครั้งคราว ทำให้ write เดี่ยวๆ พลาดชั่วคราวได้ (ไม่ใช่การ์ดเสียจริง) — retry ก่อนตัดจบ session
@@ -390,8 +297,9 @@ namespace
         // ตำแหน่งเดิมที่ state อาจค้างเพี้ยนอยู่ (ทดสอบแล้วว่า retry เฉยๆ ไม่ช่วยหลัง write แรกพัง)
         Serial.println("[Node" + String(NODE_ID) + "] SD write retry " + String(attempt) + " (reopen)");
         recordingFile.close();
-        recordingFile = SD.open(recordingPath, FILE_APPEND);
-        if (!recordingFile)
+        // ห้ามใช้ FILE_APPEND: append mode เขียนต่อท้ายเสมอ ทำให้ seek(0) ตอนเขียน header ไม่มีผล
+        recordingFile = SD.open(recordingPath, "r+");
+        if (!recordingFile || !recordingFile.seek(44 + wavDataBytes))
           break;
       }
       writeOk = recordingFile.write(reinterpret_cast<uint8_t *>(pcmBuffer), bytesToWrite) == bytesToWrite;
@@ -405,6 +313,13 @@ namespace
     }
 
     wavDataBytes += bytesToWrite;
+    if (millis() - lastFlushMs >= FLUSH_INTERVAL_MS)
+    {
+      lastFlushMs = millis();
+      writeWavHeader(recordingFile, wavDataBytes);
+      recordingFile.seek(44 + wavDataBytes); // กลับไปท้ายข้อมูลก่อนเขียน chunk ถัดไป
+      recordingFile.flush();                 // อัปเดตขนาดไฟล์ใน FAT ด้วย
+    }
     if (wavDataBytes >= MAX_FILE_SIZE)
     {
       writeWavHeader(recordingFile, wavDataBytes);
@@ -416,14 +331,6 @@ namespace
         isRecording = false;
       }
     }
-    else if (millis() - lastLoudMs > SILENCE_HANG_MS)
-    {
-      writeWavHeader(recordingFile, wavDataBytes);
-      recordingFile.close();
-      burstActive = false;
-      Serial.println("[Node" + String(NODE_ID) + "] Silence " + String(SILENCE_HANG_MS) + "ms — burst closed");
-    }
-
     xSemaphoreGive(sdMutex);
   }
 
@@ -503,6 +410,7 @@ namespace
     String json = "{";
     json += "\"recording\":" + String(isRecording ? "true" : "false") + ",";
     json += "\"bursting\":" + String(burstActive ? "true" : "false") + ",";
+    json += "\"elapsedMs\":" + String(isRecording ? millis() - recordStartMs : 0) + ",";
     json += "\"file\":\"" + recordingPath + "\",";
     json += "\"bytes\":" + String(wavDataBytes) + ",";
     json += "\"ip\":\"" + ip + "\",";
@@ -512,9 +420,6 @@ namespace
     json += "\"stage\":\"" + currentStageLabel + "\",";
     json += "\"temp\":" + String(lastTemperature, 1) + ",";
     json += "\"humidity\":" + String(lastHumidity, 1) + ",";
-    json += "\"micGain\":" + String(micGain) + ",";
-    json += "\"noiseFloor\":" + String(noiseFloorRms, 1) + ",";
-    json += "\"soundThreshold\":" + String(soundThreshold, 1) + ",";
     json += "\"node\":" + String(NODE_ID) + ",";
     json += "\"isMain\":" + String(IS_MAIN_NODE ? "true" : "false") + ",";
     json += "\"nodes\":" + String(secondaryCount + 1) + ",";
@@ -722,6 +627,62 @@ namespace
     server.send(200, "application/json", json + "]");
   }
 
+  // ส่งแค่ 30 วินาทีแรก: ไฟล์เต็ม 100MB จะทำให้ web server ค้างหลายนาที — ต้องถือ sdMutex อยู่แล้วตอนเรียก
+  void sendWavPreview(File &f)
+  {
+    uint8_t buf[1024];
+    if (f.read(buf, 44) != 44)
+    {
+      server.send(404, "text/plain", "Not a WAV file");
+      return;
+    }
+    uint32_t left = min<uint32_t>(f.size() - 44, 30 * SAMPLE_RATE * 2);
+    for (int i = 0; i < 4; i++)
+    {
+      buf[4 + i] = (36 + left) >> (8 * i);
+      buf[40 + i] = left >> (8 * i);
+    }
+    server.setContentLength(44 + left);
+    server.send(200, "audio/wav", "");
+    server.sendContent(reinterpret_cast<const char *>(buf), 44);
+    while (left > 0 && server.client().connected())
+    {
+      int n = f.read(buf, min<uint32_t>(left, sizeof(buf)));
+      if (n <= 0)
+        break;
+      server.sendContent(reinterpret_cast<const char *>(buf), n);
+      left -= n;
+    }
+  }
+
+  // ลบไฟล์เดียว และลบโฟลเดอร์ session เมื่อว่างแล้ว
+  void handleDelete()
+  {
+    server.sendHeader("Access-Control-Allow-Origin", "*");
+    String path = server.arg("file");
+    if (!path.startsWith("/node") || path.indexOf("..") >= 0)
+    {
+      server.send(400, "text/plain", "Bad file name");
+      return;
+    }
+    if (!sdReady || xSemaphoreTake(sdMutex, portMAX_DELAY) != pdTRUE)
+    {
+      server.send(503, "text/plain", "SD not mounted");
+      return;
+    }
+    if (isRecording) // เช็คตอนถือ mutex แล้ว กัน start แทรกระหว่างเช็คกับลบ
+    {
+      xSemaphoreGive(sdMutex);
+      server.send(409, "text/plain", "Stop recording first");
+      return;
+    }
+    bool ok = SD.remove(path);
+    if (ok)
+      SD.rmdir(path.substring(0, path.lastIndexOf('/'))); // ไม่สำเร็จเองถ้ายังมีไฟล์อยู่
+    xSemaphoreGive(sdMutex);
+    server.send(ok ? 200 : 404, "text/plain", ok ? "OK" : "Not found");
+  }
+
   void handleDownload()
   {
     if (!server.hasArg("file"))
@@ -746,9 +707,62 @@ namespace
         server.send(404, "text/plain", "Not found");
         return;
       }
-      server.streamFile(f, "application/octet-stream");
+      server.sendHeader("Access-Control-Allow-Origin", "*"); // หน้าเว็บ main fetch ไฟล์ของ secondary มาเล่น
+      if (server.hasArg("preview"))
+        sendWavPreview(f);
+      else
+        server.streamFile(f, "application/octet-stream");
       f.close();
       xSemaphoreGive(sdMutex);
+    }
+  }
+
+  // OTA firmware update ผ่านหน้าเว็บ (อัป .bin ที่ build มาจาก `pio run` ตรงๆ ไม่ต้องเสียบ USB)
+  // ปฏิเสธถ้ากำลังอัดเสียงอยู่ เพราะ Update.write() แย่ง flash bandwidth กับ SD write ต่อเนื่อง เสี่ยงไฟล์เสีย
+  void handleUpdateResult()
+  {
+    server.sendHeader("Connection", "close");
+    server.sendHeader("Access-Control-Allow-Origin", "*");
+    if (isRecording)
+    {
+      Update.abort(); // ไม่งั้น Update.begin() รอบหน้าจะปฏิเสธจนกว่าจะ reboot
+      server.send(409, "text/plain", "Rejected: recording in progress, stop first");
+      return;
+    }
+    server.send(200, "text/plain", Update.hasError() ? "FAIL" : "OK -- rebooting...");
+    delay(500);
+    ESP.restart();
+  }
+
+  void handleUpdateUpload()
+  {
+    HTTPUpload &upload = server.upload();
+    if (upload.status == UPLOAD_FILE_START)
+    {
+      if (isRecording)
+      {
+        Serial.println("[Node" + String(NODE_ID) + "] OTA rejected: recording in progress");
+        return;
+      }
+      Serial.println("[Node" + String(NODE_ID) + "] OTA start: " + upload.filename);
+      if (!Update.begin(UPDATE_SIZE_UNKNOWN))
+        Update.printError(Serial);
+    }
+    else if (upload.status == UPLOAD_FILE_WRITE)
+    {
+      if (isRecording)
+        return;
+      if (Update.write(upload.buf, upload.currentSize) != upload.currentSize)
+        Update.printError(Serial);
+    }
+    else if (upload.status == UPLOAD_FILE_END)
+    {
+      if (isRecording)
+        return;
+      if (Update.end(true))
+        Serial.println("[Node" + String(NODE_ID) + "] OTA success: " + String(upload.totalSize) + " bytes");
+      else
+        Update.printError(Serial);
     }
   }
 
@@ -758,441 +772,481 @@ namespace
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Cricket Audio Logger</title>
-  <style>
-    :root { color-scheme: light dark; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
-    body { margin: 0; min-height: 100vh; background: #f3f5f7; color: #18202a; }
-    main { width: min(1200px, calc(100% - 32px)); margin: 0 auto; padding: 28px 0; }
-    header { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 20px; }
-    h1 { font-size: clamp(1.55rem, 5vw, 2.25rem); margin: 0; }
-    .status { font-weight: 700; color: #516171; }
-    .panel { background: #fff; border: 1px solid #d8e0e8; border-radius: 8px; padding: 18px; box-shadow: 0 8px 26px rgba(24,32,42,0.08); margin-bottom: 16px; }
-    .controls { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 16px 0; }
-    button { min-height: 48px; border: 0; border-radius: 8px; font-size: 1rem; font-weight: 700; cursor: pointer; }
-    button:disabled { opacity: 0.45; cursor: wait; }
-    .record { background: #ca2f3d; color: white; }
-    .stop   { background: #243447; color: white; }
-    .meta   { display: grid; gap: 8px; color: #3e4b58; }
-    .notice { margin-top: 12px; min-height: 24px; font-weight: 700; color: #146c43; }
-    .nodes  { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
-    .node-badge { padding: 2px 10px; border-radius: 99px; font-size: 0.82rem; font-weight: 700; background: #e3f0ff; color: #0b5cad; }
-    .node-badge.self { background: #d4edda; color: #146c43; }
-    .tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
-    .tabBtn { min-height: 40px; padding: 0 16px; border-radius: 8px; border: 1px solid #d8e0e8; background: #fff; color: #3e4b58; font-size: 0.9rem; }
-    .tabBtn.active { background: #0b5cad; color: #fff; border-color: #0b5cad; }
-    .tabPanel { display: none; }
-    .tabPanel.active { display: block; }
-    .groupHead { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin-bottom: 10px; }
-    .nodeStageCtl { font-size: 0.85rem; color: #516171; display: flex; align-items: center; gap: 6px; }
-    .nodeStageCtl select { border-radius: 6px; border: 1px solid #c7d2d8; padding: 3px 6px; font-size: 0.85rem; }
-    .nodeStageCtl button { min-height: 28px; padding: 0 10px; background: #0b5cad; color: #fff; font-size: 0.82rem; }
-    .nodeStageMsg { font-weight: 700; color: #146c43; }
-    .charts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
-    .charts .panel { margin-bottom: 0; }
-    .chartHead { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
-    .legend { font-size: 0.82rem; color: #516171; display: flex; align-items: center; gap: 6px; }
-    .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-left: 8px; }
-    .legend i:first-child { margin-left: 0; }
-    canvas { width: 100%; height: 160px; display: block; }
-    ul { list-style: none; padding: 0; margin: 18px 0 0; display: grid; gap: 10px; }
-    li { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-top: 1px solid #e6ebf0; padding-top: 10px; }
-    a  { color: #0b5cad; font-weight: 700; overflow-wrap: anywhere; }
-    @media (max-width: 900px) {
-      .charts { grid-template-columns: 1fr; }
-    }
-    @media (max-width: 540px) {
-      header, li { align-items: flex-start; flex-direction: column; }
-      .controls  { grid-template-columns: 1fr; }
-    }
-    @media (prefers-color-scheme: dark) {
-      body   { background: #111820; color: #edf2f7; }
-      .panel { background: #1b2530; border-color: #344354; box-shadow: none; }
-      .status, .meta { color: #bac7d5; }
-      li { border-top-color: #344354; }
-      a  { color: #8dc7ff; }
-      .notice { color: #70d49b; }
-      .node-badge      { background: #1a3356; color: #8dc7ff; }
-      .node-badge.self { background: #0e3320; color: #70d49b; }
-      .tabBtn { background: #1b2530; border-color: #344354; color: #bac7d5; }
-      .tabBtn.active { background: #0b5cad; color: #fff; border-color: #0b5cad; }
-      .legend { color: #bac7d5; }
-      .nodeStageCtl { color: #bac7d5; }
-      .nodeStageCtl select { background: #1b2530; color: #edf2f7; border-color: #344354; }
-      .nodeStageMsg { color: #70d49b; }
-    }
-  </style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<script>
+try { document.querySelector('meta[name="color-scheme"]').content = localStorage.getItem('color-scheme') || 'light dark'; } catch (e) {}
+</script>
+<title>Cricket recorder</title>
+<style>
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url(data:font/woff2;base64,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) format("woff2");
+  font-weight: 100 800;
+  font-style: normal;
+  font-display: block;
+  unicode-range: U+0020-007E, U+00A0, U+00B0, U+00D7, U+2013-2014, U+2022, U+2026;
+}
+:root{--base:#E6E9E8;--surface:#F6F7F6;--ink:#1D2225;--muted:#586166;--line:#C6CCCA;--tally:#C9281D;--tally-ink:#fff;--ok:#2A7548;--warn:#8F5B0A;--warn-bg:#F6E7C8;--vf:#0E1214;--vf-ink:#F2F4F3;--focus:#1F5FD1;--small:.8125rem}
+@media (prefers-color-scheme:dark){:root{--base:#161B1D;--surface:#1F2528;--ink:#E5E9E7;--muted:#9AA3A7;--line:#343D41;--tally:#F0483C;--tally-ink:#1A0503;--ok:#63C08A;--warn:#E7AE52;--warn-bg:#3A2C12;--focus:#7FA8FF}}
+/* theme button pins a scheme by rewriting the meta tag */
+:root:has(meta[content="light"]){color-scheme:light;--base:#E6E9E8;--surface:#F6F7F6;--ink:#1D2225;--muted:#586166;--line:#C6CCCA;--tally:#C9281D;--tally-ink:#fff;--ok:#2A7548;--warn:#8F5B0A;--warn-bg:#F6E7C8;--focus:#1F5FD1}
+:root:has(meta[content="dark"]){color-scheme:dark;--base:#161B1D;--surface:#1F2528;--ink:#E5E9E7;--muted:#9AA3A7;--line:#343D41;--tally:#F0483C;--tally-ink:#1A0503;--ok:#63C08A;--warn:#E7AE52;--warn-bg:#3A2C12;--focus:#7FA8FF}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--base);color:var(--ink);font:1rem/1.6 "JetBrains Mono",ui-monospace,Menlo,Consolas,monospace;font-variant-numeric:tabular-nums}
+button,select,input{font:inherit;color:inherit}
+:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+.app{display:grid;gap:1rem;max-width:80rem;margin:0 auto;padding:.75rem 1rem 2rem;align-items:start}
+.col{display:grid;gap:1rem;min-width:0}
+@media (max-width:899px){.head{order:-2}.col:last-child{order:-1}}
+@media (min-width:900px){.app{grid-template-columns:minmax(0,1fr) minmax(22rem,28rem);align-items:stretch}.col{grid-template-rows:auto 1fr}.head{grid-column:1/-1}}
+.head{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem 1rem}
+h1{margin:0;font-size:1.25rem}
+h2{margin:0 0 .5rem;font-size:1rem}
+.conn{margin-left:auto;color:var(--muted);font-size:var(--small)}
+.conn::before{content:"";display:inline-block;width:.55rem;height:.55rem;border-radius:50%;background:var(--ok);margin-right:.4rem}
+.conn[data-state=off]::before{background:var(--muted)}
+.btn{min-height:2.5rem;padding:0 .85rem;border:1px solid var(--line);border-radius:.75rem;background:var(--base);font-size:var(--small);cursor:pointer}
+.btn:hover{border-color:var(--muted)}
+.btn:disabled{opacity:.4;cursor:not-allowed}
+.scope canvas{color:#9AA3A7}
+.scope{margin:0;position:relative;aspect-ratio:16/9;background:var(--vf);color:var(--vf-ink);border-radius:.375rem;overflow:hidden;outline:0 solid var(--tally);transition:outline-width .16s ease-out}
+body[data-rec=on] .scope{outline-width:6px}
+.scope canvas{position:absolute;left:0;top:2.5rem;width:100%;height:calc(100% - 2.5rem)}
+.scope-top{position:absolute;left:0;right:0;display:flex;justify-content:space-between;align-items:center;gap:.5rem;padding:.6rem .75rem;font-size:var(--small);white-space:nowrap}
+.scope-top{top:0}
+.tally{visibility:hidden;background:var(--tally);color:var(--tally-ink);font-weight:700;padding:.1rem .6rem;border-radius:.25rem}
+body[data-rec=on] .tally{visibility:visible}
+.panel{background:var(--surface);border-radius:.5rem;padding:1rem 1.1rem}
+.rec-row{display:flex;align-items:center;justify-content:space-between;gap:.75rem;container-type:inline-size}
+.rec-btn{flex:none;display:inline-flex;align-items:center;gap:.65rem;min-height:3.5rem;padding:0 1.4rem 0 1.1rem;border:2px solid var(--tally);border-radius:999px;background:transparent;font-size:1.25rem;font-weight:700;cursor:pointer}
+.rec-btn i{width:1.4rem;height:1.4rem;border-radius:50%;background:var(--tally);transition:border-radius .14s ease-out}
+body[data-rec=on] .rec-btn{background:var(--tally);color:var(--tally-ink)}
+body[data-rec=on] .rec-btn i{width:1.1rem;height:1.1rem;border-radius:.2rem;background:var(--tally-ink)}
+.rec-btn:disabled{opacity:.45;cursor:not-allowed}
+.clock{text-align:right;line-height:1.2}
+.clock strong{display:block;font-size:min(2.75rem,9cqi);font-weight:600}
+.clock span{color:var(--muted);font-size:var(--small)}
+body[data-rec=off] .clock strong{color:var(--muted)}
+.notice{margin:.75rem 0 0;padding:.6rem .75rem;border-radius:.375rem;background:var(--warn-bg);font-size:var(--small)}
+.env{display:grid;grid-template-columns:1fr 1fr;gap:1rem}
+.env b{display:block;font-size:1.75rem;line-height:1.2}
+.env>div{display:flex;flex-direction:column;min-width:0}
+.plot{position:relative;flex:1;min-height:9rem;color:var(--muted)}
+.plot canvas{position:absolute;inset:0;width:100%;height:100%}
+.node{border-top:1px solid var(--line);padding:.6rem 0}
+.node:first-of-type{border-top:0}
+summary{cursor:pointer;font-weight:600;padding:.25rem 0}
+::selection{background:var(--focus);color:#fff}
+summary small{display:block;font-weight:400;color:var(--muted);font-size:var(--small);padding-left:1.2rem}
+.bad{color:var(--warn);font-weight:700}
+.body{padding:.75rem 0 .25rem;display:grid;gap:.75rem;font-size:var(--small)}
+.row{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center}
+select{min-height:2.5rem;border:1px solid var(--line);border-radius:.75rem;background:var(--base);padding:0 .6rem}
+dl{margin:0;display:grid;grid-template-columns:auto minmax(0,1fr);gap:.2rem 1rem}
+dt{color:var(--muted)}dd{margin:0;overflow-wrap:anywhere}
+ul{list-style:none;margin:0;padding:0}
+li{padding:.25rem 0}
+.files details{background:var(--base);border:1px solid var(--line);border-radius:.5rem;padding:.5rem .75rem}
+.files summary{overflow-wrap:anywhere}
+.file-row{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem .75rem;padding:.4rem 0;border-top:1px solid var(--line)}
+.file-row a{margin-right:auto}
+.file-row audio{width:100%;order:1}
+.del{color:var(--tally)}
+.file-row a{color:inherit;overflow-wrap:anywhere}
+.file-row a[aria-disabled=true]{opacity:.4;pointer-events:none}
+.file-row span{color:var(--muted);white-space:nowrap}
+input[type=file]{max-width:100%}
+.drop{border:2px dashed var(--line);border-radius:.75rem;padding:.75rem;margin-top:.5rem}
+.drop.over{border-color:var(--focus)}
+#tip{position:fixed;z-index:1;pointer-events:none;white-space:nowrap;background:var(--ink);color:var(--base);padding:.25rem .6rem;border-radius:.375rem;font-size:var(--small)}
+#flashing{border:0;border-radius:.75rem;padding:1.25rem;background:var(--surface);color:var(--ink);width:min(24rem,calc(100vw - 2rem))}
+#flashing::backdrop{background:rgb(0 0 0/.6)}
+progress{width:100%;accent-color:var(--tally)}
+/* wide screens: the page stays put and only the node list scrolls */
+@media (min-width:900px) and (min-height:600px){
+.app{height:100dvh;grid-template-rows:auto minmax(0,1fr);padding-bottom:1rem}
+.col{min-height:0;grid-template-rows:minmax(0,3fr) minmax(0,2fr)}
+.col:last-child{grid-template-rows:auto minmax(0,1fr)}
+.col:last-child>.panel:last-child{overflow-y:auto;align-self:stretch;scrollbar-width:thin}
+.scope{aspect-ratio:auto;min-height:0}
+.env{min-height:0}
+.env>div{min-height:0}
+.plot{min-height:0}
+}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
 </head>
-<body>
-<main>
-  <header>
-    <h1>Cricket Audio Logger</h1>
+<body data-rec="off">
+<main class="app">
+  <header class="head">
+    <h1>Cricket recorder</h1>
+    <span class="conn" id="conn" data-state="off" role="status">Connecting</span>
+    <button type="button" class="btn" id="themeBtn">Switch theme</button>
   </header>
 
-  <div class="tabs" id="tabBar">
-    <button class="tabBtn active" type="button" data-tab="overview">Overview</button>
+  <div class="col">
+    <figure class="scope" aria-label="Sound level over the last 5 minutes">
+      <canvas id="scope" role="img" aria-label="Sound level graph"></canvas>
+      <div class="scope-top"><span class="tally">REC</span><span id="source"></span><span id="level">-- dBFS</span></div>
+    </figure>
+    <section class="panel env">
+      <div><h2>Temperature</h2><b id="temp">--</b><div class="plot"><canvas id="tempLine" role="img" aria-label="Temperature graph"></canvas></div></div>
+      <div><h2>Humidity</h2><b id="hum">--</b><div class="plot"><canvas id="humLine" role="img" aria-label="Humidity graph"></canvas></div></div>
+    </section>
   </div>
 
-  <section class="panel tabPanel active" data-tab="overview">
-    <div class="meta">
-      <div>Status: <span class="status" id="status">Loading...</span></div>
-    </div>
-    <div class="meta" id="nodesRow">
-      <div>Nodes online: <span class="nodes" id="nodeList"></span></div>
-    </div>
-    <div class="controls" id="recordControls">
-      <button class="record" id="record">Record All</button>
-      <button class="stop"   id="stop">Stop All</button>
-    </div>
-    <div class="notice" id="notice"></div>
-  </section>
-
-  <div id="overviewCharts" class="tabPanel active" data-tab="overview"></div>
-
-  <div id="nodeTabPanels"></div>
+  <div class="col">
+    <section class="panel" aria-label="Recording">
+      <div class="rec-row">
+        <button type="button" class="rec-btn" id="recBtn" disabled><i aria-hidden="true"></i><span id="recLabel">Record</span></button>
+        <div class="clock"><strong id="clock">00:00:00</strong><span id="recSub">Not recording</span></div>
+      </div>
+      <p class="notice" id="notice" role="status" hidden></p>
+    </section>
+    <section class="panel">
+      <h2>Nodes</h2>
+      <div id="nodes"></div>
+    </section>
+  </div>
 </main>
+
+<div id="tip" hidden></div>
+
+<dialog id="flashing" aria-labelledby="flashText">
+  <p id="flashText" role="status"></p>
+  <progress></progress>
+  <p>Keep the node powered on.</p>
+  <button type="button" class="btn" id="flashClose" hidden>Close</button>
+</dialog>
+
+<template id="nodeTpl">
+  <details class="node">
+    <summary><span class="name"></span><small></small></summary>
+    <div class="body">
+      <div class="row">
+        <label>Label <select class="stage"><option>background</option><option>1</option><option>2</option><option>3</option><option>4</option></select></label>
+        <button type="button" class="btn save">Save label</button><span class="saveMsg" role="status"></span>
+      </div>
+      <dl>
+        <dt>Writing to</dt><dd class="file">--</dd>
+        <dt>Size</dt><dd class="bytes">--</dd>
+        <dt>Address</dt><dd class="ip">--</dd>
+        <dt>Hardware</dt><dd class="hw">--</dd>
+      </dl>
+      <details>
+        <summary>Files</summary>
+        <div class="row"><button type="button" class="btn reload">Refresh</button></div>
+        <p class="hint" hidden>Stop recording to download. Downloading pauses audio capture.</p>
+        <ul class="files"></ul>
+      </details>
+      <details>
+        <summary>Firmware update</summary>
+        <div class="row drop"><span>Drop a .bin file here, or</span><input type="file" class="bin" accept=".bin" aria-label="Firmware file (.bin)"><button type="button" class="btn flash">Flash firmware</button></div>
+        <p class="otaMsg" role="status"></p>
+      </details>
+    </div>
+  </details>
+</template>
+
 <script>
-  const statusEl  = document.querySelector('#status');
-  const recordControlsEl = document.querySelector('#recordControls');
-  const nodesRowEl = document.querySelector('#nodesRow');
-  const noticeEl  = document.querySelector('#notice');
-  const recordBtn = document.querySelector('#record');
-  const stopBtn   = document.querySelector('#stop');
-  const nodeListEl= document.querySelector('#nodeList');
-  const tabBarEl  = document.querySelector('#tabBar');
-  const overviewChartsEl = document.querySelector('#overviewCharts');
-  const nodeTabPanelsEl  = document.querySelector('#nodeTabPanels');
-  let currentNodes = []; // [{key, shortLabel, label, ip}] — สร้างใหม่ทุกครั้งที่ renderStatus จาก /status ล่าสุด
+const $ = (s, el = document) => el.querySelector(s);
+let recording = false, busy = false, startedAt = 0;
+const nodes = new Map();
+let view = null; // node whose graphs are shown; null = this device
+const viewed = () => view && view.el.isConnected && view.el.open ? view : null;
 
-  function showTab(tab) {
-    document.querySelectorAll('.tabPanel').forEach(p => p.classList.toggle('active', p.dataset.tab === tab));
-    document.querySelectorAll('.tabBtn').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
-    if (tab !== 'overview') {
-      const node = currentNodes.find(n => n.key === tab);
-      if (node) refreshNodeFiles(node);
-    }
-  }
-  tabBarEl.addEventListener('click', e => {
-    const btn = e.target.closest('.tabBtn');
-    if (btn) showTab(btn.dataset.tab);
+async function get(url, ms = 3000) {
+  const c = new AbortController(), t = setTimeout(() => c.abort(), ms);
+  try { const r = await fetch(url, { signal: c.signal }); if (!r.ok) throw new Error(await r.text()); return await r.json(); }
+  finally { clearTimeout(t); }
+}
+const hms = s => [s / 3600, s / 60 % 60, s % 60].map(n => String(Math.floor(n)).padStart(2, '0')).join(':');
+const size = b => b > 1048575 ? (b / 1048576).toFixed(1) + ' MB' : Math.ceil(b / 1024) + ' KB';
+const db = rms => 20 * Math.log10(Math.max(rms, 1) / 32768);
+
+// data is oldest to newest, one point every stepMs; the x axis counts back from now
+function line(canvas, data, min, max, color, ticks, stepMs, unit) {
+  const d = window.devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight;
+  canvas.width = w * d; canvas.height = h * d;
+  const c = canvas.getContext('2d'); c.scale(d, d);
+  const left = 44, right = w - 8, top = 10, bottom = h - 22;
+  const y = v => bottom - (Math.min(max, Math.max(min, v)) - min) / (max - min || 1) * (bottom - top);
+  const ink = getComputedStyle(canvas).color;
+  c.font = '11px monospace'; c.fillStyle = c.strokeStyle = ink; c.lineWidth = 1;
+  c.beginPath(); c.moveTo(left, top); c.lineTo(left, bottom); c.lineTo(right, bottom); c.stroke();
+  c.textAlign = 'right'; c.textBaseline = 'middle';
+  for (const g of ticks) { c.fillText(g, left - 6, y(g)); c.globalAlpha = .2; c.fillRect(left, y(g), right - left, 1); c.globalAlpha = 1; }
+  c.textAlign = 'left'; c.textBaseline = 'top'; c.fillText(unit, 4, bottom + 6);
+  canvas.chart = null;
+  if (data.length < 2) return;
+  canvas.chart = { data, left, width: right - left, stepMs, unit };
+  const span = (data.length - 1) * stepMs / 1000;
+  [[0, 'left'], [.5, 'center'], [1, 'right']].forEach(([f, align]) => {
+    c.textAlign = align;
+    c.fillText(f === 1 ? 'now' : '-' + hms(span * (1 - f)).slice(3), left + f * (right - left), bottom + 6);
   });
+  c.strokeStyle = color; c.lineWidth = 1.5; c.lineJoin = 'round'; c.beginPath();
+  data.forEach((v, i) => c.lineTo(left + i / (data.length - 1) * (right - left), y(v)));
+  c.stroke();
+}
 
-  async function api(path) {
-    const r = await fetch(path);
-    if (!r.ok) throw new Error(await r.text());
-    return r.json();
+function showTip(e) {
+  const tip = $('#tip'), k = e.target.chart;
+  if (!k) return void (tip.hidden = true);
+  const x = e.clientX - e.target.getBoundingClientRect().left;
+  const i = Math.round(Math.min(1, Math.max(0, (x - k.left) / k.width)) * (k.data.length - 1));
+  const ago = (k.data.length - 1 - i) * k.stepMs / 1000;
+  tip.textContent = k.data[i].toFixed(1) + ' ' + k.unit + (ago ? ', ' + hms(ago).slice(3) + ' ago' : ', now');
+  tip.hidden = false;
+  tip.style.left = Math.min(e.clientX + 12, innerWidth - tip.offsetWidth - 8) + 'px';
+  tip.style.top = e.clientY + 12 + 'px';
+}
+// pointerdown too, so a tap works on phones
+addEventListener('pointermove', showTip);
+addEventListener('pointerdown', showTip);
+
+function drawHistory(h) {
+  h.temp = h.temp.filter(v => v > 0); h.humidity = h.humidity.filter(v => v > 0); // 0 = sensor not read yet
+  const levels = h.rms.map(db);
+  line($('#scope'), levels, -90, 0, '#63C08A', [0, -30, -60, -90], h.rmsIntervalMs, 'dBFS');
+  if (levels.length) $('#level').textContent = levels.at(-1).toFixed(0) + ' dBFS';
+  for (const [data, id, unit] of [[h.temp, '#tempLine', '°C'], [h.humidity, '#humLine', '%']]) {
+    const lo = data.length ? Math.floor(Math.min(...data)) - 1 : 0, hi = data.length ? Math.ceil(Math.max(...data)) + 1 : 1;
+    line($(id), data, lo, hi, getComputedStyle($(id)).color, [lo, (lo + hi) / 2, hi], h.envIntervalMs, unit);
   }
+}
 
-  async function fetchWithTimeout(url, ms) {
-    const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), ms);
-    try { return await fetch(url, { signal: ctrl.signal }); }
-    finally { clearTimeout(t); }
-  }
+function addNode(key) {
+  const el = $('#nodeTpl').content.firstElementChild.cloneNode(true);
+  const n = { key, el, ip: '' };
+  const url = p => 'http://' + n.ip + p;
+  $('.stage', el).onchange = () => { n.dirty = true; $('.saveMsg', el).textContent = 'Not saved'; };
+  $('.save', el).onclick = async () => {
+    try { const d = await get(url('/stage/set?value=' + encodeURIComponent($('.stage', el).value))); n.dirty = false; n.saved = d.stage; $('.saveMsg', el).textContent = 'Label saved: ' + d.stage; }
+    catch (e) { $('.saveMsg', el).textContent = 'Not saved. Check the node is on, then try again.'; }
+  };
+  $('.reload', el).onclick = () => loadFiles(n);
+  el.addEventListener('toggle', () => { if (el.open) { view = n; loadFiles(n); refresh(); } });
+  const drop = $('.drop', el);
+  drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); };
+  drop.ondragleave = () => drop.classList.remove('over');
+  drop.ondrop = e => {
+    e.preventDefault(); drop.classList.remove('over');
+    const f = e.dataTransfer.files[0];
+    if (!f || !f.name.endsWith('.bin')) return void ($('.otaMsg', el).textContent = 'That is not a .bin file.');
+    $('.bin', el).files = e.dataTransfer.files;
+    $('.otaMsg', el).textContent = f.name + ' ready. Press Flash firmware.';
+  };
+  $('.flash', el).onclick = async () => {
+    const f = $('.bin', el).files[0], msg = $('.otaMsg', el);
+    if (!f) return void (msg.textContent = 'Choose a .bin file first.');
+    if (!confirm('Flash ' + f.name + ' to ' + $('.name', el).textContent + '? The node will restart.')) return;
+    flash(n, f, url);
+  };
+  $('#nodes').append(el);
+  nodes.set(key, n);
+  return n;
+}
 
-  function renderStatus(d) {
-    statusEl.textContent  = d.recording ? (d.bursting ? 'Recording (sound detected)' : 'Listening...') : 'Idle';
-    recordBtn.disabled    = d.recording;
-    stopBtn.disabled      = !d.recording;
-    noticeEl.textContent  = d.recording
-      ? `Session active on ${d.nodes} node(s)...`
-      : `Ready — ${d.nodes - 1} secondary node(s) connected`;
-
-    recordControlsEl.style.display = d.isMain ? '' : 'none';
-    nodesRowEl.style.display       = d.isMain ? '' : 'none';
-
-    nodeListEl.innerHTML = '';
-    const self = document.createElement('span');
-    self.className = 'node-badge self';
-    self.textContent = 'Main (' + d.ip + ') · Stage ' + d.stage + ' · ' + d.temp + '°C/' + d.humidity + '%' +
-      ' · SD ' + (d.sdReady ? 'OK' : 'ERR');
-    nodeListEl.appendChild(self);
-    (d.secondaries || []).forEach(s => {
-      const b = document.createElement('span');
-      b.className = 'node-badge';
-      b.textContent = 'Node' + s.node + ' (' + s.ip + ') · Stage ' + (s.stage || '-') +
-        ' · ' + s.temp + '°C/' + s.humidity + '%' + (s.recording ? ' · REC' : '') +
-        ' · SD ' + (s.sdReady ? 'OK' : 'ERR');
-      nodeListEl.appendChild(b);
-    });
-
-    // สร้างรายชื่อ node — main เห็นทุก node (fetch /history, /status, /files ตรงจาก IP แต่ละตัว), secondary เห็นแค่ของตัวเอง
-    currentNodes = [{
-      key: 'n0',
-      shortLabel: d.isMain ? 'Main' : 'This Node',
-      label: (d.isMain ? 'Main' : 'This node') + ' (' + d.ip + ')',
-      ip: d.ip
-    }];
-    if (d.isMain) {
-      (d.secondaries || []).forEach(s => {
-        currentNodes.push({
-          key: 'n' + s.node,
-          shortLabel: 'Node' + s.node,
-          label: 'Node' + s.node + ' (' + s.ip + ')',
-          ip: s.ip
-        });
-      });
-    }
-  }
-
-  // จุดสุดท้ายในทุก history array คือ "ตอนนี้" เสมอ ส่วน interval ต่อจุดคงที่ (10s สำหรับ temp/humidity, 1s สำหรับ rms)
-  // เลยคำนวณ timestamp ย้อนหลังของแต่ละจุดฝั่ง client ได้เลย ไม่ต้องให้ ESP32 ส่ง timestamp มาด้วย
-  const ENV_HISTORY_INTERVAL_MS = 10000;
-  const RMS_HISTORY_INTERVAL_MS = 1000;
-
-  // แกน X นับขึ้นจาก 0 (จุดเก่าสุดในกราฟ) ไปจนถึงเวลาปัจจุบัน ไม่ใช่นับถอยหลังจาก "ตอนนี้"
-  function formatElapsed(ms) {
-    const total = Math.round(ms / 1000);
-    return Math.floor(total / 60) + ':' + String(total % 60).padStart(2, '0');
-  }
-
-  // วาดกราฟเส้นเดี่ยวง่ายๆ ด้วย canvas ล้วน (หน้านี้ไม่มีทาง access CDN ได้ เพราะ ESP32 เป็น AP แยกจาก internet)
-  // yPad = ขยายช่วงแกน Y ออกจาก min/max ของข้อมูลจริง กันเส้นแนบขอบเกินไป
-  // intervalMs = ห่างกันกี่ ms ต่อจุด ใช้คำนวณ timestamp แกน X และ tooltip
-  function drawLineChart(canvas, data, color, yPad, intervalMs) {
-    // ปรับความละเอียด canvas ตามขนาดจริงบนจอ x devicePixelRatio กันตัวหนังสือ/เส้นเบลอบนจอ HiDPI
-    const dpr = window.devicePixelRatio || 1;
-    const w = canvas.clientWidth, h = canvas.clientHeight;
-    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
-      canvas.width = Math.round(w * dpr);
-      canvas.height = Math.round(h * dpr);
-    }
-    const ctx = canvas.getContext('2d');
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    // เว้นขอบไม่เท่ากันแต่ละด้าน: padL กว้างพอให้ label ค่าแกน Y (เช่น "38.1") วางชิดซ้ายเส้นแกนได้
-    // padB เว้นให้ label เวลาแกน X วางใต้เส้นแกนได้ — ไม่ใช่ลอยอยู่มุมจอเหมือนก่อนหน้านี้
-    const padL = 34, padR = 8, padT = 8, padB = 16;
-    const plotW = w - padL - padR, plotH = h - padT - padB;
-    ctx.clearRect(0, 0, w, h);
-    if (data.length < 2) { canvas._chart = null; return; }
-    const min = Math.min(...data) - yPad, max = Math.max(...data) + yPad;
-    const range = (max - min) || 1;
-
-    // เส้นแกน X (ล่าง) และแกน Y (ซ้าย) ให้ดูเป็นกราฟจริง ไม่ใช่แค่เส้นข้อมูลลอยๆ
-    ctx.strokeStyle = 'rgba(138,151,163,0.35)';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(padL, padT);
-    ctx.lineTo(padL, padT + plotH);
-    ctx.lineTo(padL + plotW, padT + plotH);
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 2;
-    data.forEach((v, i) => {
-      const x = padL + (i / (data.length - 1)) * plotW;
-      const y = padT + plotH - ((v - min) / range) * plotH;
-      i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
-    });
-    ctx.stroke();
-
-    ctx.fillStyle = '#8a97a3';
-    ctx.font = '11px system-ui, sans-serif';
-    // ค่าแกน Y — ชิดซ้ายเส้นแกน Y (เหมือน tick label ของกราฟจริง)
-    ctx.textAlign = 'right';
-    ctx.fillText(max.toFixed(1), padL - 4, padT + 9);
-    ctx.fillText(min.toFixed(1), padL - 4, padT + plotH);
-    // เวลาแกน X — นับขึ้นจาก 0 ที่จุดเก่าสุด (ซ้ายสุด) ไปจนถึงตอนนี้ (ขวาสุด)
-    ctx.textAlign = 'left';
-    const spanMs = (data.length - 1) * intervalMs;
-    ctx.fillText(formatElapsed(0), padL, h - 4);
-    ctx.textAlign = 'right';
-    ctx.fillText(formatElapsed(spanMs), padL + plotW, h - 4);
-    ctx.textAlign = 'left';
-
-    canvas._chart = { data, padL, plotW, intervalMs }; // เก็บไว้ให้ tooltip ตอน hover คำนวณค่า+เวลาตรงตำแหน่งเมาส์
-  }
-
-  // Tooltip แสดงค่า+เวลาตรงตำแหน่งเมาส์บนกราฟ (delegate event เดียวคลุมทุก canvas เพราะสร้าง/ลบ dynamic ตลอด)
-  const chartTooltipEl = document.createElement('div');
-  chartTooltipEl.id = 'chartTooltip';
-  chartTooltipEl.style.cssText = 'position:fixed;display:none;pointer-events:none;background:#18202a;color:#fff;' +
-    'padding:4px 8px;border-radius:6px;font-size:0.8rem;font-weight:700;z-index:1000;white-space:nowrap;';
-  document.body.appendChild(chartTooltipEl);
-
-  function hideChartTooltip() { chartTooltipEl.style.display = 'none'; }
-
-  function handleChartPointer(e) {
-    const canvas = e.target.closest('canvas');
-    if (!canvas || !canvas._chart || canvas._chart.data.length < 2) { hideChartTooltip(); return; }
-    const { data, padL, plotW, intervalMs } = canvas._chart;
-    const rect = canvas.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const frac = (x - padL) / plotW;
-    const idx = Math.round(Math.max(0, Math.min(1, frac)) * (data.length - 1));
-    const elapsedMs = idx * intervalMs;
-    chartTooltipEl.textContent = data[idx].toFixed(1) + '  (' + formatElapsed(elapsedMs) + ')';
-    chartTooltipEl.style.left = (e.clientX + 12) + 'px';
-    chartTooltipEl.style.top  = (e.clientY + 12) + 'px';
-    chartTooltipEl.style.display = 'block';
-  }
-
-  overviewChartsEl.addEventListener('pointermove', handleChartPointer);
-  overviewChartsEl.addEventListener('pointerleave', hideChartTooltip);
-
-  // Overview tab: กราฟของทุก node เรียงต่อกัน (label เฉยๆ ไม่มีปุ่มควบคุม)
-  function ensureOverviewChartGroup(node) {
-    let group = overviewChartsEl.querySelector('[data-key="' + node.key + '"]');
-    if (group) return group;
-    group = document.createElement('div');
-    group.className = 'nodeChartGroup';
-    group.dataset.key = node.key;
-    group.innerHTML =
-      '<div class="groupHead"><strong></strong></div>' +
-      '<div class="charts">' +
-        '<section class="panel"><div class="chartHead"><span>Temperature</span><span class="legend"><i style="background:#ca2f3d"></i>°C</span></div><canvas class="cTemp"></canvas></section>' +
-        '<section class="panel"><div class="chartHead"><span>Humidity</span><span class="legend"><i style="background:#0b5cad"></i>%</span></div><canvas class="cHumidity"></canvas></section>' +
-        '<section class="panel"><div class="chartHead"><span>Sound Level (RMS)</span><span class="legend"><i style="background:#146c43"></i>RMS</span></div><canvas class="cRms"></canvas></section>' +
-      '</div>';
-    overviewChartsEl.appendChild(group);
-    return group;
-  }
-
-  // แท็บของแต่ละ node: รายละเอียด (ไฟล์ปัจจุบัน, bytes, IP, hardware), ปุ่มตั้ง stage, และรายการไฟล์ใน SD
-  function ensureNodeDetailTab(node) {
-    let panel = nodeTabPanelsEl.querySelector('[data-tab="' + node.key + '"]');
-    if (panel) return panel;
-
-    const btn = document.createElement('button');
-    btn.className = 'tabBtn';
-    btn.type = 'button';
-    btn.dataset.tab = node.key;
-    btn.textContent = node.shortLabel;
-    tabBarEl.appendChild(btn);
-
-    panel = document.createElement('section');
-    panel.className = 'panel tabPanel';
-    panel.dataset.tab = node.key;
-    panel.dataset.stageLoaded = '0';
-    panel.innerHTML =
-      '<div class="groupHead"><strong></strong>' +
-        '<span class="nodeStageCtl">Stage: <select class="nodeStageSel">' +
-          '<option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option>' +
-        '</select> <button class="nodeStageSave" type="button">Save</button> <span class="nodeStageMsg"></span></span>' +
-      '</div>' +
-      '<div class="meta">' +
-        '<div>Current file: <strong class="nFile">-</strong></div>' +
-        '<div>Recorded data: <strong class="nBytes">0</strong> bytes <i>(Auto-split at 100 MB)</i></div>' +
-        '<div>Device IP: <strong class="nIp">-</strong></div>' +
-        '<div>Hardware: <strong class="nHardware">Checking...</strong></div>' +
-        '<div>Noise floor / trigger threshold (adaptive): <strong class="nNoiseFloor">-</strong></div>' +
-      '</div>' +
-      '<div style="margin-top:16px;"><strong>Files on this node</strong><ul class="nFiles"></ul></div>';
-
-    const sel = panel.querySelector('.nodeStageSel');
-    const btnSave = panel.querySelector('.nodeStageSave');
-    const msg = panel.querySelector('.nodeStageMsg');
-    btnSave.addEventListener('click', async () => {
-      btnSave.disabled = true;
-      msg.textContent = '';
-      try {
-        const r = await fetchWithTimeout('http://' + node.ip + '/stage/set?value=' + encodeURIComponent(sel.value), 3000);
-        const d = await r.json();
-        msg.textContent = 'Saved: ' + d.stage;
-      } catch (e) {
-        msg.textContent = 'Failed';
-      } finally {
-        btnSave.disabled = false;
-      }
-    });
-
-    nodeTabPanelsEl.appendChild(panel);
-    return panel;
-  }
-
-  // เรียกเฉพาะตอนสลับไปดูแท็บของ node นั้น (ไม่ต้อง poll ถี่ๆ เพราะรายการไฟล์ไม่ได้เปลี่ยนบ่อย)
-  async function refreshNodeFiles(node) {
-    const panel = nodeTabPanelsEl.querySelector('[data-tab="' + node.key + '"]');
-    const ul = panel && panel.querySelector('.nFiles');
-    if (!ul) return;
+function fileRow(n, f) {
+  const row = document.createElement('div'), a = document.createElement('a'), s = document.createElement('span');
+  const href = 'http://' + n.ip + '/download?file=' + encodeURIComponent(f.name);
+  row.className = 'file-row';
+  a.href = href; a.textContent = f.short; a.download = f.name.slice(1).replace('/', '_');
+  a.setAttribute('aria-disabled', recording);
+  s.textContent = size(f.size); row.append(a, s);
+  const del = delButton('Delete', 'Delete ' + f.name + '?', n, [f.name]);
+  if (!f.short.endsWith('.wav')) { row.append(del); return row; }
+  const play = document.createElement('button');
+  play.type = 'button'; play.className = 'btn play'; play.textContent = 'Play 30 s'; play.disabled = recording;
+  play.onclick = async () => {
+    play.disabled = true; play.textContent = 'Loading';
     try {
-      const r = await fetchWithTimeout('http://' + node.ip + '/files', 3000);
-      const files = await r.json();
-      ul.innerHTML = '';
-      if (!files.length) { ul.innerHTML = '<li>No files</li>'; return; }
-      for (const f of files) {
-        const li   = document.createElement('li');
-        const link = document.createElement('a');
-        link.href        = 'http://' + node.ip + '/download?file=' + encodeURIComponent(f.name);
-        link.textContent = f.name;
-        const size = document.createElement('span');
-        size.textContent = f.size + ' bytes';
-        li.append(link, size);
-        ul.append(li);
-      }
-    } catch (e) { ul.innerHTML = '<li>Failed to load files</li>'; }
-  }
+      // preview only, and fetched whole: the node serves one request at a time
+      const r = await fetch(href + '&preview=1');
+      if (!r.ok) throw new Error();
+      const audio = document.createElement('audio');
+      audio.controls = true; audio.src = URL.createObjectURL(new Blob([await r.arrayBuffer()], { type: 'audio/wav' }));
+      row.append(audio); play.remove(); audio.focus(); audio.play().catch(() => {});
+    } catch (e) { play.disabled = false; play.textContent = 'Play failed, retry'; }
+  };
+  row.append(play, del);
+  return row;
+}
 
-  async function refreshAllNodes() {
-    const keys = new Set(currentNodes.map(n => n.key));
-    let activeTabRemoved = false;
-
-    overviewChartsEl.querySelectorAll('.nodeChartGroup').forEach(g => {
-      if (!keys.has(g.dataset.key)) g.remove(); // node หลุดไปแล้ว (secondary offline) เอากราฟเก่าออก
-    });
-    nodeTabPanelsEl.querySelectorAll('.tabPanel').forEach(p => {
-      if (!keys.has(p.dataset.tab)) {
-        if (p.classList.contains('active')) activeTabRemoved = true;
-        p.remove();
-      }
-    });
-    tabBarEl.querySelectorAll('.tabBtn[data-tab]:not([data-tab="overview"])').forEach(b => {
-      if (!keys.has(b.dataset.tab)) b.remove();
-    });
-    if (activeTabRemoved) showTab('overview');
-
-    for (const node of currentNodes) {
-      const chartGroup = ensureOverviewChartGroup(node);
-      chartGroup.querySelector('strong').textContent = node.label;
-      try {
-        const r = await fetchWithTimeout('http://' + node.ip + '/history', 3000);
-        if (r.ok) {
-          const hd = await r.json();
-          drawLineChart(chartGroup.querySelector('.cTemp'), hd.temp, '#ca2f3d', 5, ENV_HISTORY_INTERVAL_MS);
-          drawLineChart(chartGroup.querySelector('.cHumidity'), hd.humidity, '#0b5cad', 10, ENV_HISTORY_INTERVAL_MS);
-          drawLineChart(chartGroup.querySelector('.cRms'), hd.rms, '#146c43', 0, RMS_HISTORY_INTERVAL_MS);
-        }
-      } catch (e) { /* node นี้ตอบช้า/หลุด — ข้ามไปก่อน รอบหน้าค่อยลองใหม่ */ }
-
-      const detailPanel = ensureNodeDetailTab(node);
-      detailPanel.querySelector('strong').textContent = node.label;
-      try {
-        const r = await fetchWithTimeout('http://' + node.ip + '/status', 3000);
-        if (r.ok) {
-          const s = await r.json();
-          detailPanel.querySelector('.nFile').textContent = s.file || '-';
-          detailPanel.querySelector('.nBytes').textContent = s.bytes || 0;
-          detailPanel.querySelector('.nIp').textContent = s.ip || node.ip;
-          detailPanel.querySelector('.nHardware').textContent =
-            (s.sdReady ? 'SD OK' : 'SD ERR') + ' / ' + (s.i2sReady ? 'I2S OK' : 'I2S ERR');
-          detailPanel.querySelector('.nNoiseFloor').textContent =
-            (s.noiseFloor ?? 0).toFixed(1) + ' / ' + (s.soundThreshold ?? 0).toFixed(1);
-          // ตั้งค่า dropdown แค่ครั้งแรก กันไม่ให้ค่าที่คนกำลังเลือกอยู่โดน poll ทับ
-          if (detailPanel.dataset.stageLoaded === '0' && s.stage) {
-            detailPanel.querySelector('.nodeStageSel').value = s.stage;
-            detailPanel.dataset.stageLoaded = '1';
-          }
-        }
-      } catch (e) { /* node นี้ตอบช้า/หลุด — ข้ามไปก่อน รอบหน้าค่อยลองใหม่ */ }
+// XHR because fetch cannot report upload progress
+function flash(n, file, url) {
+  const dlg = $('#flashing'), bar = $('progress', dlg), text = $('#flashText'), close = $('#flashClose');
+  const say = (t, done) => { text.textContent = t; close.hidden = !done; if (done) bar.hidden = true; };
+  bar.hidden = false; bar.removeAttribute('value'); say('Uploading ' + file.name); dlg.showModal();
+  const x = new XMLHttpRequest();
+  x.open('POST', url('/update'));
+  // an upload listener on another node would need a CORS preflight the firmware does not answer
+  if (n.ip === location.host) x.upload.onprogress = e => {
+    if (!e.lengthComputable) return;
+    bar.max = e.total; bar.value = e.loaded;
+    say('Uploading ' + Math.round(e.loaded / e.total * 100) + '%');
+    if (e.loaded === e.total) { bar.removeAttribute('value'); say('Writing to the node'); }
+  };
+  x.onerror = () => say('Connection dropped. Check the node is on, then try again.', true);
+  x.onload = async () => {
+    if (!x.responseText.startsWith('OK')) return say('Not flashed: ' + x.responseText, true);
+    bar.removeAttribute('value'); say('Restarting the node');
+    for (let i = 0; i < 30; i++) {
+      await new Promise(r => setTimeout(r, 2000));
+      try { await get(url('/status'), 1500); } catch (e) { continue; }
+      if (n.ip === location.host) location.reload(); else say('Done. The node is back.', true);
+      return;
     }
+    say('The node has not come back. Rejoin Cricket-Audio Wi-Fi and reload the page.', true);
+  };
+  const body = new FormData(); body.append('firmware', file);
+  x.send(body);
+}
+
+function delButton(label, question, n, names) {
+  const b = document.createElement('button');
+  b.type = 'button'; b.className = 'btn del'; b.textContent = label; b.disabled = recording;
+  b.onclick = async () => {
+    if (!confirm(question + ' This cannot be undone.')) return;
+    b.disabled = true;
+    try {
+      for (const name of names) {
+        const r = await fetch('http://' + n.ip + '/delete?file=' + encodeURIComponent(name), { method: 'POST' });
+        if (!r.ok) throw new Error(await r.text());
+      }
+    } catch (e) { alert('Not deleted: ' + e.message); }
+    loadFiles(n);
+  };
+  return b;
+}
+
+async function loadFiles(n) {
+  const ul = $('.files', n.el);
+  const note = t => { const li = document.createElement('li'); li.textContent = t; ul.replaceChildren(li); };
+  try {
+    const files = await get('http://' + n.ip + '/files', 8000);
+    if (!files.length) return note('No files yet. Press Record to make one.');
+    const open = new Set([...ul.querySelectorAll('details[open]')].map(d => d.dataset.dir));
+    const sessions = new Map();
+    for (const f of files) {
+      const [, dir, name] = f.name.split('/');
+      if (!sessions.has(dir)) sessions.set(dir, []);
+      sessions.get(dir).push({ ...f, short: name });
+    }
+    ul.querySelectorAll('audio').forEach(x => URL.revokeObjectURL(x.src));
+    ul.replaceChildren(...[...sessions].reverse().map(([dir, list]) => {
+      const li = document.createElement('li'), box = document.createElement('details'), head = document.createElement('summary'), info = document.createElement('small');
+      box.dataset.dir = dir; box.open = open.has(dir);
+      head.textContent = dir;
+      info.textContent = list.length + ' files, ' + size(list.reduce((t, f) => t + f.size, 0));
+      head.append(info); box.append(head, ...list.map(f => fileRow(n, f)), delButton('Delete session', 'Delete ' + dir + ' and all ' + list.length + ' files?', n, list.map(f => f.name))); li.append(box); return li;
+    }));
+  } catch (e) { note('Files did not load. Press Refresh.'); }
+}
+
+function summary(n, name, d) {
+  $('.name', n.el).textContent = name;
+  // the main node's copy of another node's label lags up to 10 s behind a save
+  if (n.saved === d.stage) n.saved = null;
+  if (n.saved) d = { ...d, stage: n.saved };
+  const sm = $('small', n.el), bad = d.sdReady === false;
+  sm.textContent = 'Label ' + (d.stage || '--') + ', ' + (d.temp ?? '--') + '°C, ' + (d.humidity ?? '--') + '%' + (d.recording ? ', recording' : '') + (bad ? ', ' : '');
+  if (bad) { const b = document.createElement('span'); b.className = 'bad'; b.textContent = 'SD card not working'; sm.append(b); }
+  if (!n.dirty && d.stage) $('.stage', n.el).value = d.stage;
+  $('.hint', n.el).hidden = !recording;
+  n.el.querySelectorAll('.files a').forEach(a => a.setAttribute('aria-disabled', recording));
+  n.el.querySelectorAll('.del').forEach(b => b.disabled = recording);
+  n.el.querySelectorAll('.play').forEach(b => { if (b.textContent !== 'Loading') b.disabled = recording; });
+}
+
+async function detail(n) {
+  if (!n.el.open) return;
+  try {
+    const s = await get('http://' + n.ip + '/status');
+    $('.file', n.el).textContent = s.file || '--';
+    $('.bytes', n.el).textContent = s.bytes ? size(s.bytes) : '--';
+    $('.hw', n.el).textContent = 'SD ' + (s.sdReady ? 'OK' : 'not working') + ', microphone ' + (s.i2sReady ? 'OK' : 'not working');
+  } catch (e) { $('.hw', n.el).textContent = 'Not responding'; }
+}
+
+function render(d) {
+  recording = d.recording;
+  document.body.dataset.rec = recording ? 'on' : 'off';
+  startedAt = recording ? Date.now() - d.elapsedMs : 0;
+  $('#recBtn').disabled = busy || (!recording && !d.sdReady);
+  $('#recBtn').hidden = !d.isMain;
+  $('#recLabel').textContent = recording ? 'Stop' : 'Record';
+  $('#recSub').textContent = recording ? (d.bursting ? 'Recording ' + d.stage : 'Starting') : 'Not recording';
+  const problem = !d.sdReady ? 'SD card not working. Power off, reseat the card, then power on.'
+    : !d.i2sReady ? 'Microphone not working. Check its wiring, then restart.' : '';
+  $('#notice').textContent = problem; $('#notice').hidden = !problem;
+  tick();
+
+  const list = [[d.node, d.isMain ? 'Main' : 'This node', d.ip, d], ...(d.secondaries || []).map(s => [s.node, 'Node ' + s.node, s.ip, s])];
+  const keys = new Set(list.map(x => x[0]));
+  for (const [k, n] of nodes) if (!keys.has(k)) { n.el.remove(); nodes.delete(k); }
+  for (const [k, name, ip, s] of list) {
+    const n = nodes.get(k) || addNode(k);
+    n.ip = k === d.node ? location.host : ip; // same origin even when opened as cricket.local
+    $('.ip', n.el).textContent = ip;
+    summary(n, name, s);
   }
+  const v = viewed(), shown = v && (d.secondaries || []).find(s => s.node === v.key) || d;
+  $('#temp').textContent = shown.temp + '°C';
+  $('#hum').textContent = shown.humidity + '%';
+}
 
-  async function refresh() {
-    try { renderStatus(await api('/status')); await refreshAllNodes(); }
-    catch (e) { noticeEl.textContent = e.message; }
+function tick() { $('#clock').textContent = hms(startedAt ? (Date.now() - startedAt) / 1000 : 0); }
+
+let polling = false;
+async function refresh() {
+  if (polling) return;
+  polling = true;
+  try {
+    render(await get('/status'));
+    $('#conn').textContent = 'Connected'; $('#conn').dataset.state = 'on';
+    const v = viewed();
+    $('#source').textContent = v ? $('.name', v.el).textContent : '';
+    drawHistory(await get(v ? 'http://' + v.ip + '/history' : '/history'));
+    await Promise.all([...nodes.values()].map(detail));
+  } catch (e) {
+    $('#conn').textContent = 'No connection. Rejoin Cricket-Audio Wi-Fi.'; $('#conn').dataset.state = 'off';
+    $('#recBtn').disabled = true;
   }
+  polling = false;
+}
 
-  recordBtn.addEventListener('click', async () => {
-    renderStatus(await api('/start'));
-  });
-  stopBtn.addEventListener('click', async () => {
-    renderStatus(await api('/stop'));
-  });
-
+$('#recBtn').onclick = async () => {
+  busy = true; $('#recBtn').disabled = true;
+  try {
+    // start/stop also waits for every secondary node, so allow longer than a poll
+    const d = await get(recording ? '/stop' : '/start', 10000);
+    busy = false; render(d);
+    nodes.forEach(n => n.el.open && loadFiles(n));
+  } catch (e) {
+    busy = false;
+    $('#notice').textContent = 'No reply. Check the clock above before trying again.'; $('#notice').hidden = false;
+  }
+};
+$('#themeBtn').onclick = () => {
+  const m = $('meta[name="color-scheme"]');
+  const dark = m.content === 'dark' || (m.content !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
+  m.content = dark ? 'light' : 'dark';
+  try { localStorage.setItem('color-scheme', m.content); } catch (e) {}
   refresh();
-  setInterval(refresh, 2500);
+};
+
+// a file dropped outside the box must not navigate away from the recorder
+for (const t of ['dragover', 'drop']) addEventListener(t, e => e.preventDefault());
+$('#flashClose').onclick = () => $('#flashing').close();
+$('#flashing').oncancel = e => { if ($('#flashClose').hidden) e.preventDefault(); };
+refresh();
+setInterval(refresh, 2500);
+setInterval(tick, 500);
 </script>
 </body>
 </html>
@@ -1213,6 +1267,8 @@ namespace
     server.on("/stage/set", HTTP_GET, handleSetStage);
     server.on("/files", HTTP_GET, handleFiles);
     server.on("/download", HTTP_GET, handleDownload);
+    server.on("/delete", HTTP_POST, handleDelete);
+    server.on("/update", HTTP_POST, handleUpdateResult, handleUpdateUpload);
 
     // Main node เพิ่ม endpoint คุมการอัดทั้งฟาร์ม + registration
     if (IS_MAIN_NODE)
@@ -1406,6 +1462,10 @@ void setup()
   setupWiFi();
   registerWithMain(); // no-op on main node
   setupWebServer();
+  // เข้าเว็บด้วยชื่อแทน IP: main = cricket.local, secondary = cricket-node1.local
+  String host = IS_MAIN_NODE ? String("cricket") : "cricket-node" + String(NODE_ID);
+  if (MDNS.begin(host.c_str()))
+    MDNS.addService("http", "tcp", 80);
   if (TEST_SD_ONLY)
     xTaskCreatePinnedToCore(testSdOnlyTask, "SDTest", 8192, NULL, 2, NULL, 0);
   else
