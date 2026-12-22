@@ -65,3 +65,6 @@ docs/paper/main.pdf
 
 # Third-party PDFs: kept locally, not redistributed
 docs/papers/
+
+# Raw field recordings: kept locally, too large for git
+perception/data/field/

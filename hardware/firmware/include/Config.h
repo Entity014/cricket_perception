@@ -28,9 +28,10 @@ namespace cfg
   constexpr size_t I2S_SAMPLES = 1024;
   constexpr uint32_t MAX_FILE_SIZE = 100UL * 1024 * 1024;
   constexpr uint32_t FLUSH_INTERVAL_MS = 10000; // แบตหมด/ไฟดับ จะเสียเสียงไม่เกินช่วงนี้
-  // ก้อนเขียนยิ่งใหญ่ การ์ดยิ่งได้พักนาน แต่กิน RAM และเสียงที่ค้างตอนไฟดับมากขึ้น ลอง 96 KB ก่อน ไม่ได้ก็ถอยเหลือ 64 KB
-  constexpr size_t BIG_BUF = 96 * 1024, BIG_BLOCK = 48 * 1024;
-  constexpr size_t SMALL_BUF = 64 * 1024, SMALL_BLOCK = 32 * 1024;
+  // ก้อนเขียนยิ่งใหญ่ การ์ดยิ่งได้พักนาน แต่กิน RAM วัดบนบอร์ดจริงแล้ว: บัฟเฟอร์ 96 KB เหลือ heap แค่ ~24 KB ตอนอัด
+  // น้อยเกินไปสำหรับ WiFi/HTTP จึงใช้ 64 KB (heap เหลือมากกว่า) เป็นค่าหลัก ถ้าจะลอง 96 KB ให้ดู heap ใน /status ก่อน
+  constexpr size_t BIG_BUF = 64 * 1024, BIG_BLOCK = 32 * 1024;
+  constexpr size_t SMALL_BUF = 48 * 1024, SMALL_BLOCK = 24 * 1024; // ถอยเมื่อจองหน่วยความจำ 64 KB ไม่ได้
 
   // WiFi
   constexpr wifi_power_t WIFI_TX_POWER = WIFI_POWER_8_5dBm; // ถ้าสัญญาณหลุดบ่อยให้เพิ่ม (เช่น WIFI_POWER_11dBm)
