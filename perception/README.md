@@ -218,7 +218,7 @@ Youden's J statistic จาก ROC curve ให้ threshold ที่ maximize 
 /node0_D1_Food_D2_Food_12345/
     meta.txt          # Node ID, Label, Start_ms, End_ms
     audio_0.wav       # ไฟล์เสียง (≤100 MB ต่อไฟล์)
-    data_0.csv        # Timestamp_ms, Temperature_C, Humidity_pct
+    data_0.csv        # Timestamp_ms, Temperature_C, Humidity_pct, Epoch
     audio_1.wav       # auto-split ถัดไป
     data_1.csv
 ```
